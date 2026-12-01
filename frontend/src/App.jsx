@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { api, forget, loadBoard, remember, saveKey, savedKey } from './api.js'
-import { groupBy, key, split, sprintCopy, sprintDates, sprintState, stats } from './logic.js'
+import { groupBy, key, nextSprintName, split, sprintCopy, sprintDates, sprintState, stats } from './logic.js'
 import { BoardView, ListView, ReportView } from './views.jsx'
 import { TaskPanel } from './TaskPanel.jsx'
 import { GlobalSearch } from './Search.jsx'
@@ -19,14 +19,29 @@ function useHash() {
   return hash
 }
 
-function Folder({ name, boards, current }) {
+function Folder({ name, boards, current, onNew, suggest }) {
   const [open, setOpen] = useState(name === 'Sprints' || boards.some(b => b.id === current))
+  const [draft, setDraft] = useState(null)  // the new sprint's name while it is being typed; 'busy' while monday copies the board
+  const submit = async e => {
+    e.preventDefault()
+    const name = draft.trim()
+    setDraft('busy')
+    setDraft(await onNew(name) ? null : name)  // keep the name to retry if monday refused
+  }
   return (
     <div>
       <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-dim hover:text-ink">
         <motion.span animate={{ rotate: open ? 90 : 0 }}>▸</motion.span>{name}
       </button>
       {open && boards.map(b => <BoardLink key={b.id} board={b} current={current} indent />)}
+      {open && onNew && (draft === null
+        ? <button onClick={() => setDraft(suggest || '')} className="w-full rounded-md py-1.5 pl-6 pr-2 text-left text-dim hover:bg-raise/60 hover:text-ink">+ New sprint</button>
+        : <form onSubmit={submit} className="py-1 pl-6 pr-2">
+            <input autoFocus required disabled={draft === 'busy'} value={draft === 'busy' ? 'Creating…' : draft} aria-label="New sprint name"
+              onChange={e => setDraft(e.target.value)} onKeyDown={e => e.key === 'Escape' && setDraft(null)} onBlur={() => !draft.trim() && setDraft(null)}
+              title="Sprint N (dd/mm - dd/mm). Enter creates it with the columns of the latest sprint, Esc cancels."
+              className="w-full rounded-md border border-line bg-bg px-2 py-1 outline-none focus:border-accent" />
+          </form>)}
     </div>
   )
 }
@@ -246,6 +261,16 @@ function Hub() {
 
   const year = new Date().getFullYear()
   const sprints = useMemo(() => boards.filter(b => sprintDates(b.name, year)).reverse(), [boards])  // newest first
+  // A new sprint copies the latest sprint board's columns and groups (no cards) into the same folder.
+  const newSprint = async name => {
+    const latest = sprints[0]
+    try {
+      const made = (await api('duplicate', { board: latest.id, name, folder: latest.board_folder_id })).duplicate_board.board
+      setNav(await api('nav'))
+      location.hash = `#/${made.id}/list`
+      return true
+    } catch (e) { setNotice(`Sprint not created: ${e.message}`) }
+  }
   const go = (boardId, itemId) => {
     if (!boards.some(b => b.id === boardId)) return false
     if (boardId === id) setOpenId(itemId || null)
@@ -267,7 +292,8 @@ function Hub() {
         </p>
         {nav && <>
           {nav.folders.map(f => [f, boards.filter(b => b.board_folder_id === f.id)]).filter(x => x[1].length)
-            .map(([f, list]) => <Folder key={f.id} name={f.name} boards={list} current={id} />)}
+            .map(([f, list]) => <Folder key={f.id} name={f.name} boards={list} current={id}
+              {...(sprints[0]?.board_folder_id === f.id && { onNew: newSprint, suggest: nextSprintName(sprints[0].name, year) })} />)}
           {boards.filter(b => !b.board_folder_id).map(b => <BoardLink key={b.id} board={b} current={id} />)}
         </>}
         <button onClick={() => saveKey('')} title="Removes your monday API key from this browser"

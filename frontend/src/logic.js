@@ -35,6 +35,14 @@ export function sprintDates(name, year) {
   const m = name.match(/\((\d+)\/(\d+)\s*-\s*(\d+)\/(\d+)\)/)
   return m && { start: new Date(year, m[2] - 1, m[1]), end: new Date(year, m[4] - 1, m[3], 23, 59, 59) }
 }
+// The sprint after `name`: next number, starting the day after it ends and lasting as long. Null if the name has no dates.
+export function nextSprintName(name, year) {
+  const d = sprintDates(name, year), n = name.match(/(\d+)\s*\(/)
+  if (!d || !n) return null
+  const day = 864e5, start = new Date(+d.end + 1000), end = new Date(+start + Math.round((d.end - d.start) / day - 1) * day)
+  const dm = x => `${String(x.getDate()).padStart(2, '0')}/${String(x.getMonth() + 1).padStart(2, '0')}`
+  return `${name.slice(0, n.index)}${+n[1] + 1} (${dm(start)} - ${dm(end)})`
+}
 export const sprintState = (d, now) => (now < d.start ? 'Not started' : now > d.end ? 'Done' : 'In progress')
 
 export function stats(items, today) {

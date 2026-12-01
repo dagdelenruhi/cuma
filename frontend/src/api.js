@@ -44,6 +44,10 @@ const QUERIES = {
   subtask: `mutation($item: ID!, $name: String!, $values: JSON) {
     create_subitem(parent_item_id: $item, item_name: $name, column_values: $values) { id name board { id } column_values { id text column { title } } }
   }`,
+  // a new sprint is a copy of the latest sprint board's columns and groups, without its cards
+  duplicate: `mutation($board: ID!, $name: String!, $ws: ID, $folder: ID) {
+    duplicate_board(board_id: $board, duplicate_type: duplicate_board_with_structure, board_name: $name, workspace_id: $ws, folder_id: $folder) { board { id } }
+  }`,
   delete: 'mutation($item: ID!) { delete_item(item_id: $item) { id } }',  // monday keeps deleted items in its recycle bin
   archive: 'mutation($item: ID!) { archive_item(item_id: $item) { id } }',  // can be restored from the board's archive in monday
   comment: `mutation($item: ID!, $body: String!) {
@@ -62,6 +66,7 @@ const escapeHtml = s => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
 
 export async function api(name, vars = {}, key = savedKey()) {
   if (name === 'nav') vars = { ws: [WORKSPACE_ID] }
+  if (name === 'duplicate') vars = { ...vars, ws: WORKSPACE_ID }
   if (name === 'search') vars = { ids: vars.ids, q: [vars.q] }
   if (name === 'comment') vars = { ...vars, body: escapeHtml(vars.body).replace(/\n/g, '<br>') }  // monday renders update bodies as HTML
   let res

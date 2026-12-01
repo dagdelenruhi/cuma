@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { byAssignee, byStatus, labelOptions, linkTarget, looksLikeMarkdown, sprintCopy, opsParts, listGroups, normalize, sprintDates, sprintState, stats, statusRank, STATUS_ORDER } from './logic.js'
+import { byAssignee, byStatus, labelOptions, nextSprintName, linkTarget, looksLikeMarkdown, sprintCopy, opsParts, listGroups, normalize, sprintDates, sprintState, stats, statusRank, STATUS_ORDER } from './logic.js'
 
 const item = (status, extra = {}) => ({ f: { status, assignee: '', 'sprint points': '', 'due date': '', ...extra } })
 
@@ -106,4 +106,10 @@ test('sprintCopy pairs columns by title, matches labels loosely and links back t
   } })
   const fresh = sprintCopy({ ...source, column_values: [col('status', 'Status', 'status', 'Researching', '{"index":14}')] }, { ...target, columns: target.columns.slice(0, 1) })
   assert.deepEqual(fresh, { group: 'g15', linked: false, values: { status: { label: 'sprint-planned' } } })
+})
+
+test('the next sprint follows on from the latest one', () => {
+  assert.equal(nextSprintName('Sprint 14 (16/11 - 30/11)', 2026), 'Sprint 15 (01/12 - 15/12)')
+  assert.equal(nextSprintName('Sprint 15 (21/12 - 3/1)', 2026), 'Sprint 16 (04/01 - 17/01)')
+  assert.equal(nextSprintName('Roadmap 2026', 2026), null)
 })
