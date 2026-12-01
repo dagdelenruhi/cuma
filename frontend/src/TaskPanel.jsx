@@ -9,6 +9,7 @@ import { AddTask, Avatars, Flag, Pill, Tags } from './ui.jsx'
 
 const EXTRA = ['type', 'product module', 'release status', 'development team', 'epic', 'product manager', 'target quarter', 'company id', 'ready for qa date']
 const Row = ({ label, wide, children }) => <><dt className="text-dim">{label}</dt><dd className={wide ? 'min-w-0 md:col-span-3' : 'min-w-0'}>{children || '–'}</dd></>
+const FIBONACCI = ['1', '2', '3', '5', '8', '13', '21']  // a card already holding another value keeps it as an extra choice
 const hours = v => v && `${v}h`
 const FIELD = 'rounded-md border border-line bg-panel px-2 py-1 outline-none focus:border-accent'
 
@@ -251,7 +252,7 @@ export function TaskPanel({ board, item, onChange, onRemove, sub, sprints, onPla
               ? <Choice label="Priority" value={f.priority} options={labelOptions(board, 'priority', Object.keys(PRIORITY_COLOR))} onChange={set('priority')} />
               : f.priority}</Row>
             <Row label="Time estimate">{board.ids['time estimate h'] ? <span className="flex items-center gap-1">{num('time estimate h', 'Time estimate in hours')}h</span> : hours(f['time estimate h'])}</Row>
-            <Row label="Sprint points">{board.ids['sprint points'] ? num('sprint points', 'Sprint points') : f['sprint points']}</Row>
+            <Row label="Sprint points">{board.ids['sprint points'] ? <Choice label="Sprint points" value={f['sprint points']} options={FIBONACCI} onChange={set('sprint points')} /> : f['sprint points']}</Row>
             <Row label="Time spent">{board.ids['time spent h'] ? <span className="flex items-center gap-1">{num('time spent h', 'Time spent in hours')}h</span> : hours(f['time spent h'])}</Row>
             <Row label="Tags" wide>{board.ids.tags
               ? typed('tags', 'Tags', { placeholder: 'Comma separated, e.g. backend, api', className: `${FIELD} w-full` })
