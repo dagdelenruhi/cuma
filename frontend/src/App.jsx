@@ -61,9 +61,10 @@ function BoardLink({ board, current, indent }) {
 }
 
 // The cards go in the URL fragment, which browsers never send to a server; planning poker moves it to its own storage at once.
-const pokerLink = (board, items) => `${POKER}/#${new URLSearchParams({ plan: board.id, items: items.map(it => it.id).join(','), key: savedKey() })}`
+// room: the poker room's topic, the team picked in the filter or else the sprint's name
+const pokerLink = (board, items, room) => `${POKER}/#${new URLSearchParams({ plan: board.id, items: items.map(it => it.id).join(','), room, key: savedKey() })}`
 
-function Header({ board, folder, today, items }) {
+function Header({ board, folder, today, items, team }) {
   const now = new Date(), dates = sprintDates(board.name, now.getFullYear()), s = stats(board.items, today)
   const done = s.total ? Math.round(s.completed / s.total * 100) : 0
   const elapsed = dates ? Math.min(100, Math.max(0, (now - dates.start) / (dates.end - dates.start) * 100)) : 0
@@ -77,7 +78,7 @@ function Header({ board, folder, today, items }) {
         {dates && <><span className={chip}>{sprintState(dates, now)}</span><span className={chip}>{shortDate(dates.start)} – {shortDate(dates.end)}</span></>}
         <span className={chip}>{s.points} pts</span><span className={chip}>{s.notEstimated} not est</span>
         {planning && items.length > 0 && (
-          <a href={pokerLink(board, items)} target="_blank" rel="noopener noreferrer" title={`Estimate the ${items.length} cards shown below in planning poker; scores are saved back to monday`}
+          <a href={pokerLink(board, items, team || board.name)} target="_blank" rel="noopener noreferrer" title={`Estimate the ${items.length} cards shown below in planning poker; scores are saved back to monday`}
             className="rounded-md bg-accent px-2.5 py-0.5 text-xs font-medium text-white hover:opacity-90">Planning poker · {items.length} cards</a>
         )}
         {board.loading && <span className={`${chip} animate-pulse`}>Loading more cards… {board.items.length}</span>}
@@ -347,7 +348,7 @@ function Hub() {
         <GlobalSearch boards={boards} onGo={go} />
         {error ? <p role="alert" className="py-6 text-danger">{error}</p> : !board ? <Skeleton /> : (
           <>
-            <Header board={board} folder={folder} today={today} items={items} />
+            <Header board={board} folder={folder} today={today} items={items} team={team} />
             <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-b border-line">
               <nav aria-label="Views" className="flex flex-wrap">
                 {tabs.map(([label, v, t]) => {
