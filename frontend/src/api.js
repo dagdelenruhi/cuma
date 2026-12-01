@@ -87,18 +87,22 @@ export async function api(name, vars = {}, key = savedKey()) {
 
 const cache = {}
 export const forget = id => { delete cache[id] }  // the board changed behind our back; load it again next time
-export const remember = board => (cache[board.id] = Promise.resolve(board), board)  // keep edits when the board is reopened
+// keep edits when the board is reopened; a board still loading is cached by loadBoard once its last page is in
+export const remember = board => (board.loading || (cache[board.id] = Promise.resolve(board)), board)
 
 // shortcut: loads every item of a board into the browser; move filtering to monday if boards like Sprint-Ready feel slow.
-export function loadBoard(id) {
+// onPage gets each page as soon as it arrives, so big boards show their first cards without waiting for the last.
+export function loadBoard(id, onPage) {
   return (cache[id] ||= (async () => {
     const board = (await api('board', { id })).boards[0]
     if (!board) throw new Error('Board not found')
     let { cursor, items } = board.items_page
+    onPage?.(normalize(board, items))
     while (cursor) {
       const page = (await api('page', { cursor })).next_items_page
       items = items.concat(page.items)
       cursor = page.cursor
+      onPage?.(normalize(board, page.items))
     }
     return normalize(board, items)
   })().catch(e => { delete cache[id]; throw e }))

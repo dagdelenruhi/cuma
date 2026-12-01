@@ -203,6 +203,10 @@ export function TaskPanel({ board, item, onChange, onRemove, sub, sprints, onPla
   }, [onClose])
 
   const set = k => v => onChange(item, k, v)
+  // a field typed in and saved on blur or Enter; key remounts it when the value changes elsewhere
+  const typed = (k, label, props) => <input aria-label={label} key={f[k]} defaultValue={f[k]} onBlur={e => set(k)(e.target.value.trim())}
+    onKeyDown={e => e.key === 'Enter' && e.target.blur()} {...props} />
+  const num = (k, label) => typed(k, label, { type: 'number', min: 0, step: 0.5, className: `${FIELD} w-20` })
   const date = (k, label) => <input type="date" aria-label={label} value={(f[k] || '').slice(0, 10)} onChange={e => set(k)(e.target.value)} className={FIELD} />
   const send = async e => {
     e.preventDefault()
@@ -246,13 +250,12 @@ export function TaskPanel({ board, item, onChange, onRemove, sub, sprints, onPla
             <Row label="Priority">{board.ids.priority
               ? <Choice label="Priority" value={f.priority} options={labelOptions(board, 'priority', Object.keys(PRIORITY_COLOR))} onChange={set('priority')} />
               : f.priority}</Row>
-            <Row label="Time estimate">{hours(f['time estimate h'])}</Row>
-            <Row label="Sprint points">{board.ids['sprint points']
-              ? <input type="number" min="0" step="0.5" aria-label="Sprint points" key={f['sprint points']} defaultValue={f['sprint points']}
-                  onBlur={e => set('sprint points')(e.target.value)} onKeyDown={e => e.key === 'Enter' && e.target.blur()} className={`${FIELD} w-20`} />
-              : f['sprint points']}</Row>
-            <Row label="Time spent">{hours(f['time spent h'])}</Row>
-            <Row label="Tags" wide>{f.tags && <span className="flex flex-wrap gap-1"><Tags text={f.tags} /></span>}</Row>
+            <Row label="Time estimate">{board.ids['time estimate h'] ? <span className="flex items-center gap-1">{num('time estimate h', 'Time estimate in hours')}h</span> : hours(f['time estimate h'])}</Row>
+            <Row label="Sprint points">{board.ids['sprint points'] ? num('sprint points', 'Sprint points') : f['sprint points']}</Row>
+            <Row label="Time spent">{board.ids['time spent h'] ? <span className="flex items-center gap-1">{num('time spent h', 'Time spent in hours')}h</span> : hours(f['time spent h'])}</Row>
+            <Row label="Tags" wide>{board.ids.tags
+              ? typed('tags', 'Tags', { placeholder: 'Comma separated, e.g. backend, api', className: `${FIELD} w-full` })
+              : f.tags && <span className="flex flex-wrap gap-1"><Tags text={f.tags} /></span>}</Row>
             {board.ids.sprint && <Row label="Sprint" wide><SprintPicker item={item} sprints={sprints} onPlan={onPlan} onGo={onGo} /></Row>}
             {Object.entries(item.links || {}).map(([k, ids]) => (
               <Row key={k} label={board.titles[k] || k} wide>

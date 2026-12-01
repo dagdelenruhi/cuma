@@ -70,6 +70,7 @@ function Header({ board, folder, today }) {
         <h1 className="bg-linear-to-r from-ink via-accent to-accent2 bg-clip-text text-xl font-semibold text-transparent">{board.name}</h1>
         {dates && <><span className={chip}>{sprintState(dates, now)}</span><span className={chip}>{shortDate(dates.start)} – {shortDate(dates.end)}</span></>}
         <span className={chip}>{s.points} pts</span><span className={chip}>{s.notEstimated} not est</span>
+        {board.loading && <span className={`${chip} animate-pulse`}>Loading more cards… {board.items.length}</span>}
       </div>
       {dates && (
         <div className="mt-3 max-w-xl" title={`${done}% of tasks completed, ${Math.round(elapsed)}% of the sprint elapsed`}>
@@ -131,6 +132,7 @@ function Hub() {
   const [board, setBoard] = useState(null)
   const [error, setError] = useState('')
   const [q, setQ] = useState('')
+  const [person, setPerson] = useState('')
   const [openId, setOpenId] = useState(null)
   const [notice, setNotice] = useState('')
   const [theme, setTheme] = useState(document.documentElement.dataset.theme || 'dark')
@@ -159,17 +161,23 @@ function Hub() {
   useEffect(() => {
     if (!valid) return
     let live = true
-    setBoard(null); setError(''); setQ(''); setOpenId(wanted.current); wanted.current = null
-    loadBoard(id).then(b => live && setBoard(b)).catch(e => live && setError(e.message))
-    return () => { live = false }
+    setBoard(null); setError(''); setQ(''); setPerson(''); setOpenId(wanted.current); wanted.current = null
+    // later pages are appended, so edits made while the rest loads stay; a card created meanwhile may come back in a page
+    const add = p => setBoard(b => (b ? { ...b, items: [...b.items, ...p.items.filter(it => !b.items.some(x => x.id === it.id))] } : { ...p, loading: true }))
+    const load = loadBoard(id, p => live && add(p))
+    let done = false
+    load.then(full => { done = true; live && setBoard(b => remember(b ? { ...b, group: full.group, loading: false } : full)) }).catch(e => live && setError(e.message))
+    return () => { live = false; if (!done) load.then(() => forget(id), () => {}) }  // left mid-load: edits made meanwhile are not in the cached copy, so reload next time
   }, [id, valid])
 
   const items = useMemo(() => {
     const needle = key(q)
     return (board?.items || []).filter(it =>
       (!team || split(it.f['development team']).includes(team)) &&
+      (!person || split(it.f.assignee).includes(person)) &&
       (!needle || key(it.name).includes(needle) || key(it.f.assignee).includes(needle)))
-  }, [board, team, q])
+  }, [board, team, person, q])
+  const people = useMemo(() => [...groupBy(board?.items || [], it => split(it.f.assignee)).keys()].sort(), [board])
   const teams = useMemo(() => [...groupBy(board?.items || [], it => split(it.f['development team'])).keys()].sort(), [board])
   const folder = nav?.folders.find(f => f.id === boards.find(b => b.id === id)?.board_folder_id)
   const openItem = board?.items.find(it => it.id === openId)
@@ -326,6 +334,13 @@ function Hub() {
                     className="rounded-lg border border-line bg-panel px-2 py-1.5 outline-none focus:border-accent">
                     <option value="">All teams</option>
                     {teams.map(t => <option key={t}>{t}</option>)}
+                  </select>
+                )}
+                {people.length > 0 && (
+                  <select aria-label="Assignee" value={person} onChange={e => setPerson(e.target.value)}
+                    className="rounded-lg border border-line bg-panel px-2 py-1.5 outline-none focus:border-accent">
+                    <option value="">Everyone</option>
+                    {people.map(p => <option key={p}>{p}</option>)}
                   </select>
                 )}
                 <input type="search" value={q} onChange={e => setQ(e.target.value)} placeholder="Search tasks or assignees" aria-label="Search tasks"
