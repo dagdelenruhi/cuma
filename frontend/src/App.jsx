@@ -170,6 +170,30 @@ function Hub() {
     return () => { live = false; if (!done) load.then(() => forget(id), () => {}) }  // left mid-load: edits made meanwhile are not in the cached copy, so reload next time
   }, [id, valid])
 
+  // Every 10 s while the tab is visible, reload the board in the background if monday logged a change since the last look.
+  // An edit made during a reload is overwritten for a moment, then comes back with the next reload, since it is logged too.
+  const loaded = board && !board.loading
+  useEffect(() => {
+    if (!loaded) return
+    let live = true, last, busy = false
+    const look = async () => {
+      if (busy || document.hidden) return
+      busy = true
+      try {
+        const log = (await api('latest', { id })).boards[0]?.activity_logs[0]?.id
+        if (last !== undefined && log !== last) {
+          forget(id)
+          const fresh = await loadBoard(id)
+          if (live) setBoard(fresh)
+        }
+        last = log
+      } catch {} finally { busy = false }  // a missed look is retried on the next tick
+    }
+    look()
+    const timer = setInterval(look, 10000)
+    return () => { live = false; clearInterval(timer) }
+  }, [id, loaded])
+
   const items = useMemo(() => {
     const needle = key(q)
     return (board?.items || []).filter(it =>

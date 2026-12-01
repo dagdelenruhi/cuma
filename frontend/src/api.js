@@ -31,6 +31,9 @@ const QUERIES = {
     }
   }`,
   find: 'query($id: [ID!]) { items(ids: $id) { id board { id } parent_item { id board { id } } } }',
+  // the board's newest change; a different id than last time means someone changed a card
+  // shortcut: subtasks live on a separate board, so their changes do not show here; poll that board too if they must refresh.
+  latest: 'query($id: [ID!]) { boards(ids: $id) { activity_logs(limit: 1) { id } } }',
   users: 'query { users(limit: 1000) { id name } }',
   // the two halves of copying a card to a sprint board: the card's raw values, and the columns they must fit into
   source: 'query($id: [ID!]) { items(ids: $id) { id name board { id } column_values { id type text value column { title } } } }',
