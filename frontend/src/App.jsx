@@ -7,6 +7,8 @@ import { TaskPanel } from './TaskPanel.jsx'
 import { GlobalSearch } from './Search.jsx'
 
 const REPO = 'https://github.com/dagdelenruhi/cuma'
+const POKER = 'https://planning-poker-enderun.netlify.app'
+const PLANNING_DAYS = 3  // the planning poker button shows in the first days of a sprint
 const shortDate = d => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 
 function useHash() {
@@ -58,11 +60,15 @@ function BoardLink({ board, current, indent }) {
   )
 }
 
-function Header({ board, folder, today }) {
+// The cards go in the URL fragment, which browsers never send to a server; planning poker moves it to its own storage at once.
+const pokerLink = (board, items) => `${POKER}/#${new URLSearchParams({ plan: board.id, items: items.map(it => it.id).join(','), key: savedKey() })}`
+
+function Header({ board, folder, today, items }) {
   const now = new Date(), dates = sprintDates(board.name, now.getFullYear()), s = stats(board.items, today)
   const done = s.total ? Math.round(s.completed / s.total * 100) : 0
   const elapsed = dates ? Math.min(100, Math.max(0, (now - dates.start) / (dates.end - dates.start) * 100)) : 0
   const chip = 'rounded-md border border-line bg-panel/70 px-2 py-0.5 text-xs text-dim'
+  const planning = dates && now >= dates.start && now - dates.start < PLANNING_DAYS * 864e5
   return (
     <header>
       <p className="text-dim">PRODUCT HUB{folder && ` / ${folder.name}`}</p>
@@ -70,6 +76,10 @@ function Header({ board, folder, today }) {
         <h1 className="bg-linear-to-r from-ink via-accent to-accent2 bg-clip-text text-xl font-semibold text-transparent">{board.name}</h1>
         {dates && <><span className={chip}>{sprintState(dates, now)}</span><span className={chip}>{shortDate(dates.start)} – {shortDate(dates.end)}</span></>}
         <span className={chip}>{s.points} pts</span><span className={chip}>{s.notEstimated} not est</span>
+        {planning && items.length > 0 && (
+          <a href={pokerLink(board, items)} target="_blank" rel="noopener noreferrer" title={`Estimate the ${items.length} cards shown below in planning poker; scores are saved back to monday`}
+            className="rounded-md bg-accent px-2.5 py-0.5 text-xs font-medium text-white hover:opacity-90">Planning poker · {items.length} cards</a>
+        )}
         {board.loading && <span className={`${chip} animate-pulse`}>Loading more cards… {board.items.length}</span>}
       </div>
       {dates && (
@@ -337,7 +347,7 @@ function Hub() {
         <GlobalSearch boards={boards} onGo={go} />
         {error ? <p role="alert" className="py-6 text-danger">{error}</p> : !board ? <Skeleton /> : (
           <>
-            <Header board={board} folder={folder} today={today} />
+            <Header board={board} folder={folder} today={today} items={items} />
             <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-b border-line">
               <nav aria-label="Views" className="flex flex-wrap">
                 {tabs.map(([label, v, t]) => {
