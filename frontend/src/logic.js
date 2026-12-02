@@ -133,6 +133,18 @@ export function assignees(items, first) {
     .sort((a, b) => (b.name === first) - (a.name === first) || a.name.localeCompare(b.name))
 }
 
+// Pinned boards are a list of board ids in the user's own order. Boards deleted since are left out when shown.
+export const pinnedBoards = (ids, boards) => ids.map(id => boards.find(b => b.id === id)).filter(Boolean)
+export const togglePin = (ids, id) => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id])
+// Dragging `id` onto `onto` gives it that place: the rows between move one step towards where it came from.
+export function movePin(ids, id, onto) {
+  const to = ids.indexOf(onto)
+  if (!ids.includes(id) || to < 0 || id === onto) return ids
+  const next = ids.filter(x => x !== id)
+  next.splice(to, 0, id)
+  return next
+}
+
 // A pasted monday link (or a bare item id) names a card or a board; anything else is a text search.
 export function linkTarget(text) {
   if (/^\d{6,}$/.test(text)) return { item: text }

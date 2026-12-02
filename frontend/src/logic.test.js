@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { assignees, filterItems, byAssignee, byStatus, labelOptions, nextSprintName, linkTarget, looksLikeMarkdown, sprintCopy, opsParts, listGroups, normalize, sprintDates, sprintState, stats, statusRank, STATUS_ORDER } from './logic.js'
+import { movePin, pinnedBoards, togglePin, assignees, filterItems, byAssignee, byStatus, labelOptions, nextSprintName, linkTarget, looksLikeMarkdown, sprintCopy, opsParts, listGroups, normalize, sprintDates, sprintState, stats, statusRank, STATUS_ORDER } from './logic.js'
 
 const item = (status, extra = {}) => ({ f: { status, assignee: '', 'sprint points': '', 'due date': '', ...extra } })
 
@@ -127,4 +127,14 @@ test('filters: team, any of the picked people, Me mode with subtask owners, and 
   assert.equal(names({ me: 'Tugay', team: 'Nights Watch' }), 'b')
   assert.equal(names({ q: 'ruh' }), 'c')
   assert.deepEqual(assignees(items, 'Tugay'), [{ name: 'Tugay', count: 1 }, { name: 'Kamil', count: 1 }, { name: 'Ruhi', count: 1 }, { name: 'Taner', count: 1 }])
+})
+
+test('pinned boards keep the order they were dragged into and forget deleted boards', () => {
+  assert.deepEqual(togglePin(['a'], 'b'), ['a', 'b'])
+  assert.deepEqual(togglePin(['a', 'b'], 'a'), ['b'])
+  assert.deepEqual(movePin(['a', 'b', 'c'], 'a', 'c'), ['b', 'c', 'a'])
+  assert.deepEqual(movePin(['a', 'b', 'c'], 'c', 'a'), ['c', 'a', 'b'])
+  assert.deepEqual(movePin(['a', 'b', 'c'], 'a', 'b'), ['b', 'a', 'c'])
+  assert.deepEqual(movePin(['a', 'b'], 'x', 'a'), ['a', 'b'])
+  assert.deepEqual(pinnedBoards(['2', 'gone', '1'], [{ id: '1' }, { id: '2' }]), [{ id: '2' }, { id: '1' }])
 })

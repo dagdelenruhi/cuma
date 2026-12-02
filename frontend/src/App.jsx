@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { api, forget, loadBoard, remember, saveKey, savedKey } from './api.js'
-import { assignees, filterItems, groupBy, key, nextSprintName, split, sprintCopy, sprintDates, sprintState, stats } from './logic.js'
+import { assignees, filterItems, groupBy, key, movePin, nextSprintName, pinnedBoards, split, sprintCopy, sprintDates, sprintState, stats, togglePin } from './logic.js'
 import { BoardView, ListView, ReportView } from './views.jsx'
 import { PeopleFilter } from './ui.jsx'
 import { TaskPanel } from './TaskPanel.jsx'
@@ -22,7 +22,7 @@ function useHash() {
   return hash
 }
 
-function Folder({ name, boards, current, onNew, suggest }) {
+function Folder({ name, boards, current, onNew, suggest, pins, onPin }) {
   const [open, setOpen] = useState(name === 'Sprints' || boards.some(b => b.id === current))
   const [draft, setDraft] = useState(null)  // the new sprint's name while it is being typed; 'busy' while monday copies the board
   const submit = async e => {
@@ -36,7 +36,7 @@ function Folder({ name, boards, current, onNew, suggest }) {
       <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-dim hover:text-ink">
         <motion.span animate={{ rotate: open ? 90 : 0 }}>▸</motion.span>{name}
       </button>
-      {open && boards.map(b => <BoardLink key={b.id} board={b} current={current} indent />)}
+      {open && boards.map(b => <BoardLink key={b.id} board={b} current={current} indent pinned={pins.includes(b.id)} onPin={onPin} />)}
       {open && onNew && (draft === null
         ? <button onClick={() => setDraft(suggest || '')} className="w-full rounded-md py-1.5 pl-6 pr-2 text-left text-dim hover:bg-raise/60 hover:text-ink">+ New sprint</button>
         : <form onSubmit={submit} className="py-1 pl-6 pr-2">
@@ -49,15 +49,25 @@ function Folder({ name, boards, current, onNew, suggest }) {
   )
 }
 
-function BoardLink({ board, current, indent }) {
+const PIN = 'application/x-cuma-pin'  // what a dragged pinned board carries, so a card dropped on the sidebar is not taken for one
+
+// The pin button takes the place of the card count while the row is hovered or focused.
+// drag: the handlers of a row in the Pinned list. Such a row is a second copy of the board's link, so it leaves the sliding
+// highlight to the copy in the folder: two elements on screen must not share a layoutId.
+function BoardLink({ board, current, indent, pinned, onPin, drag }) {
   const active = board.id === current
+  const Mark = drag ? 'span' : motion.span
   return (
-    <a href={`#/${board.id}/list`} aria-current={active ? 'page' : undefined}
-      className={`relative flex justify-between gap-2 rounded-md py-1.5 pr-2 ${indent ? 'pl-6' : 'pl-2'} ${active ? 'text-ink' : 'text-ink/85 hover:bg-raise/60'}`}>
-      {active && <motion.span layoutId="side-active" className="absolute inset-0 rounded-md bg-linear-to-r from-accent/30 to-accent2/10 ring-1 ring-accent/40" />}
-      <span className="relative truncate">{board.name}</span>
-      <span className="relative text-xs text-dim">{board.items_count}</span>
-    </a>
+    <div className="group relative" {...drag}>
+      <a href={`#/${board.id}/list`} draggable={false} aria-current={active ? 'page' : undefined}
+        className={`relative flex justify-between gap-2 rounded-md py-1.5 pr-2 ${indent ? 'pl-6' : 'pl-2'} ${active ? 'text-ink' : 'text-ink/85 hover:bg-raise/60'}`}>
+        {active && <Mark {...(!drag && { layoutId: 'side-active' })} className="absolute inset-0 rounded-md bg-linear-to-r from-accent/30 to-accent2/10 ring-1 ring-accent/40" />}
+        <span className="relative truncate">{board.name}</span>
+        <span className="relative text-xs text-dim group-focus-within:invisible group-hover:invisible">{board.items_count}</span>
+      </a>
+      <button onClick={() => onPin(board.id)} aria-pressed={pinned} aria-label={`${pinned ? 'Unpin' : 'Pin'} ${board.name}`} title={pinned ? 'Unpin' : 'Pin to the top of the sidebar'}
+        className={`absolute right-1 top-1/2 hidden -translate-y-1/2 rounded px-1 text-xs hover:bg-raise group-focus-within:block group-hover:block ${pinned ? '' : 'opacity-50 grayscale hover:opacity-100'}`}>📌</button>
+    </div>
   )
 }
 
@@ -154,6 +164,10 @@ function Hub() {
   }
   const [openId, setOpenId] = useState(null)
   const [notice, setNotice] = useState('')
+  // Pinned boards: ids in the user's own order, kept in this browser
+  const [pins, setPins] = useState(() => { try { return [].concat(JSON.parse(localStorage.pins || '[]')) } catch { return [] } })
+  const savePins = next => { setPins(next); try { localStorage.pins = JSON.stringify(next) } catch {} }
+  const pin = boardId => savePins(togglePin(pins, boardId))
   const [theme, setTheme] = useState(document.documentElement.dataset.theme || 'dark')
   const flip = () => {
     const next = theme === 'light' ? 'dark' : 'light'
@@ -340,10 +354,21 @@ function Hub() {
             className="ml-auto grid size-7 place-items-center rounded-md text-base text-dim hover:bg-raise hover:text-ink">{theme === 'light' ? '☾' : '☀'}</button>
         </p>
         {nav && <>
+          {pinnedBoards(pins, boards).length > 0 && (
+            <div className="mb-2 border-b border-line pb-2">
+              <p className="px-2 py-1 text-xs text-dim" title="Drag a board to change its place. Pins are saved in this browser.">Pinned</p>
+              {pinnedBoards(pins, boards).map(b => <BoardLink key={b.id} board={b} current={id} pinned onPin={pin} drag={{
+                draggable: true,
+                onDragStart: e => e.dataTransfer.setData(PIN, b.id),
+                onDragOver: e => e.dataTransfer.types.includes(PIN) && e.preventDefault(),
+                onDrop: e => savePins(movePin(pins, e.dataTransfer.getData(PIN), b.id)),
+              }} />)}
+            </div>
+          )}
           {nav.folders.map(f => [f, boards.filter(b => b.board_folder_id === f.id)]).filter(x => x[1].length)
-            .map(([f, list]) => <Folder key={f.id} name={f.name} boards={list} current={id}
+            .map(([f, list]) => <Folder key={f.id} name={f.name} boards={list} current={id} pins={pins} onPin={pin}
               {...(sprints[0]?.board_folder_id === f.id && { onNew: newSprint, suggest: nextSprintName(sprints[0].name, year) })} />)}
-          {boards.filter(b => !b.board_folder_id).map(b => <BoardLink key={b.id} board={b} current={id} />)}
+          {boards.filter(b => !b.board_folder_id).map(b => <BoardLink key={b.id} board={b} current={id} pinned={pins.includes(b.id)} onPin={pin} />)}
         </>}
         <button onClick={() => saveKey('')} title="Removes your monday API key from this browser"
           className="mt-4 w-full rounded-md px-2 py-1.5 text-left text-dim hover:bg-raise hover:text-ink">Sign out</button>
