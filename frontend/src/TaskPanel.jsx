@@ -28,6 +28,12 @@ function People({ value, onPick }) {
   const [users, setUsers] = useState(null)
   const [q, setQ] = useState('')
   const names = split(value)
+  const box = useRef(null)
+  useEffect(() => {
+    const close = e => { if (box.current?.open && !box.current.contains(e.target)) box.current.open = false }
+    document.addEventListener('pointerdown', close)
+    return () => document.removeEventListener('pointerdown', close)
+  }, [])
   const load = e => e.target.open && !users && api('users').then(d => setUsers(d.users)).catch(() => setUsers([]))
   const toggle = u => {
     const next = names.includes(u.name) ? names.filter(n => n !== u.name) : [...names, u.name]
@@ -35,7 +41,7 @@ function People({ value, onPick }) {
     onPick(picked.map(x => x.name).join(', '), picked.map(x => x.id).join(','))
   }
   return (
-    <details onToggle={load} className="relative">
+    <details ref={box} onToggle={load} className="relative">
       <summary className={`${FIELD} flex cursor-pointer list-none items-center gap-2`}>
         {value ? <><Avatars names={value} /><span className="truncate">{value}</span></> : <span className="text-dim">Assign</span>}
       </summary>
