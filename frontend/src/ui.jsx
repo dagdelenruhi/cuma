@@ -61,6 +61,16 @@ export const Due = ({ item, today }) => item.f['due date']
       {localDate(item.f['due date']).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span>
   : null
 
+// A button that copies `text` and says so for a moment. Clicks stay inside it, so it can sit on a card that opens on click.
+export function Copy({ text, label, title, className = '' }) {
+  const [done, setDone] = useState(false)
+  const copy = async e => {
+    e.stopPropagation()
+    try { await navigator.clipboard.writeText(text); setDone(true); setTimeout(() => setDone(false), 1200) } catch {}  // refused without focus or permission
+  }
+  return <button onClick={copy} title={title} aria-label={title} className={className}>{done ? 'Copied' : label}</button>
+}
+
 export const Panel = ({ title, children, className = '' }) => (
   <section className={`rounded-xl border border-line bg-panel/80 p-4 backdrop-blur ${className}`}>
     {title && <h3 className="mb-3 text-[13px] font-semibold">{title}</h3>}

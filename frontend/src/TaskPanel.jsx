@@ -5,7 +5,7 @@ import StarterKit from '@tiptap/starter-kit'
 import { Markdown } from '@tiptap/markdown'
 import { api } from './api.js'
 import { FINDING, isDone, key, labelOptions, looksLikeMarkdown, OPS, opsParts, subField, PRIORITY_COLOR, safeUrl, split, statusColor, STATUS_ORDER } from './logic.js'
-import { AddTask, Avatars, Flag, Pill, Tags } from './ui.jsx'
+import { AddTask, Avatars, Copy, Flag, Pill, Tags } from './ui.jsx'
 
 const EXTRA = ['type', 'product module', 'release status', 'development team', 'epic', 'product manager', 'target quarter', 'company id', 'ready for qa date']
 const Row = ({ label, wide, children }) => <><dt className="text-dim">{label}</dt><dd className={wide ? 'min-w-0 md:col-span-3' : 'min-w-0'}>{children || '–'}</dd></>
@@ -249,6 +249,8 @@ export function TaskPanel({ board, item, onChange, onRemove, sub, sprints, onPla
         className="flex h-full w-[min(1100px,96vw)] border-l border-line bg-bg shadow-2xl max-md:flex-col">
         <article className="min-w-0 flex-1 overflow-auto p-8">
           <p className="text-dim">{board.name}
+            {' · '}<Copy text={item.id} label={`#${item.id}`} title="Copy the card id" className="hover:text-ink" />
+            {safeUrl(item.url) && <> · <Copy text={item.url} label="Copy link" title="Copy the card's monday link; pasted into the search box here, it opens this card" className={link} /></>}
             {safeUrl(item.url) && <> · <a className={link} href={item.url} target="_blank" rel="noopener">Open in monday</a></>}
             {clickup && <> · <a className={link} href={clickup} target="_blank" rel="noopener">ClickUp</a></>}
           </p>
