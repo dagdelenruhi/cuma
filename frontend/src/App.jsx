@@ -22,7 +22,7 @@ function useHash() {
   return hash
 }
 
-function Folder({ name, boards, current, onNew, suggest, pins, onPin }) {
+function Folder({ name, boards, current, onNew, suggest, pins, onPin, to }) {
   const [open, setOpen] = useState(name === 'Sprints' || boards.some(b => b.id === current))
   const [draft, setDraft] = useState(null)  // the new sprint's name while it is being typed; 'busy' while monday copies the board
   const submit = async e => {
@@ -36,7 +36,7 @@ function Folder({ name, boards, current, onNew, suggest, pins, onPin }) {
       <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-dim hover:text-ink">
         <motion.span animate={{ rotate: open ? 90 : 0 }}>▸</motion.span>{name}
       </button>
-      {open && boards.map(b => <BoardLink key={b.id} board={b} current={current} indent pinned={pins.includes(b.id)} onPin={onPin} />)}
+      {open && boards.map(b => <BoardLink key={b.id} board={b} current={current} indent pinned={pins.includes(b.id)} onPin={onPin} to={to} />)}
       {open && onNew && (draft === null
         ? <button onClick={() => setDraft(suggest || '')} className="w-full rounded-md py-1.5 pl-6 pr-2 text-left text-dim hover:bg-raise/60 hover:text-ink">+ New sprint</button>
         : <form onSubmit={submit} className="py-1 pl-6 pr-2">
@@ -54,12 +54,12 @@ const PIN = 'application/x-cuma-pin'  // what a dragged pinned board carries, so
 // The pin button takes the place of the card count while the row is hovered or focused.
 // drag: the handlers of a row in the Pinned list. Such a row is a second copy of the board's link, so it leaves the sliding
 // highlight to the copy in the folder: two elements on screen must not share a layoutId.
-function BoardLink({ board, current, indent, pinned, onPin, drag }) {
+function BoardLink({ board, current, indent, pinned, onPin, drag, to }) {
   const active = board.id === current
   const Mark = drag ? 'span' : motion.span
   return (
     <div className="group relative" {...drag}>
-      <a href={`#/${board.id}/list`} draggable={false} aria-current={active ? 'page' : undefined}
+      <a href={to(board.id)} draggable={false} aria-current={active ? 'page' : undefined}
         className={`relative flex justify-between gap-2 rounded-md py-1.5 pr-2 ${indent ? 'pl-6' : 'pl-2'} ${active ? 'text-ink' : 'text-ink/85 hover:bg-raise/60'}`}>
         {active && <Mark {...(!drag && { layoutId: 'side-active' })} className="absolute inset-0 rounded-md bg-linear-to-r from-accent/30 to-accent2/10 ring-1 ring-accent/40" />}
         <span className="relative truncate">{board.name}</span>
@@ -168,6 +168,10 @@ function Hub() {
   const [pins, setPins] = useState(() => { try { return [].concat(JSON.parse(localStorage.pins || '[]')) } catch { return [] } })
   const savePins = next => { setPins(next); try { localStorage.pins = JSON.stringify(next) } catch {} }
   const pin = boardId => savePins(togglePin(pins, boardId))
+  // Pinned teams: their tabs come first, and a board opens on the first of them instead of the list of every team
+  const [teamPins, setTeamPins] = useState(() => { try { return [].concat(JSON.parse(localStorage.team_pins || '[]')) } catch { return [] } })
+  const pinTeam = t => { const next = togglePin(teamPins, t); setTeamPins(next); try { localStorage.team_pins = JSON.stringify(next) } catch {} }
+  const home = boardId => `#/${boardId}/${teamPins[0] ? 'board/' + encodeURIComponent(teamPins[0]) : 'list'}`
   const [theme, setTheme] = useState(document.documentElement.dataset.theme || 'dark')
   const flip = () => {
     const next = theme === 'light' ? 'dark' : 'light'
@@ -188,7 +192,7 @@ function Hub() {
     if (!nav || valid) return
     const now = new Date(), sprints = boards.filter(b => sprintDates(b.name, now.getFullYear()))
     const first = sprints.find(b => sprintState(sprintDates(b.name, now.getFullYear()), now) === 'In progress') || sprints[0] || boards[0]
-    if (first) location.replace(`#/${first.id}/list`)
+    if (first) location.replace(home(first.id))
     else setError('No boards found in the workspace.')
   }, [nav, valid, boards])
 
@@ -330,20 +334,23 @@ function Hub() {
     try {
       const made = (await api('duplicate', { board: latest.id, name, folder: latest.board_folder_id })).duplicate_board.board
       setNav(await api('nav'))
-      location.hash = `#/${made.id}/list`
+      location.hash = home(made.id)
       return true
     } catch (e) { setNotice(`Sprint not created: ${e.message}`) }
   }
   const go = (boardId, itemId) => {
     if (!boards.some(b => b.id === boardId)) return false
     if (boardId === id) setOpenId(itemId || null)
-    else { wanted.current = itemId || null; location.hash = `#/${boardId}/list` }
+    else { wanted.current = itemId || null; location.hash = home(boardId) }
     return true
   }
 
   const View = view === 'board' ? BoardView : view === 'report' ? ReportView : ListView
   const path = (v, t) => `#/${id}/${v}${t ? '/' + encodeURIComponent(t) : ''}`
-  const tabs = [['List', 'list'], ['Board', 'board'], ['Sprint Reporting', 'report'], ...teams.map(t => [t, 'board', t])]
+  const tab = t => [t, 'board', t]
+  const tabs = [...teamPins.filter(t => teams.includes(t)).map(tab), ['List', 'list'], ['Board', 'board'], ['Sprint Reporting', 'report'], ...teams.filter(t => !teamPins.includes(t)).map(tab)]
+  // A team with no cards on this board (a pinned team on a board it does not work on, or an old link): show every team instead
+  useEffect(() => { if (loaded && board.id === id && team && !teams.includes(team)) location.replace(path(view, '')) }, [loaded, board, id, team, teams])
 
   return (
     <div className="flex h-screen max-md:h-auto max-md:flex-col">
@@ -357,7 +364,7 @@ function Hub() {
           {pinnedBoards(pins, boards).length > 0 && (
             <div className="mb-2 border-b border-line pb-2">
               <p className="px-2 py-1 text-xs text-dim" title="Drag a board to change its place. Pins are saved in this browser.">Pinned</p>
-              {pinnedBoards(pins, boards).map(b => <BoardLink key={b.id} board={b} current={id} pinned onPin={pin} drag={{
+              {pinnedBoards(pins, boards).map(b => <BoardLink key={b.id} board={b} current={id} pinned onPin={pin} to={home} drag={{
                 draggable: true,
                 onDragStart: e => e.dataTransfer.setData(PIN, b.id),
                 onDragOver: e => e.dataTransfer.types.includes(PIN) && e.preventDefault(),
@@ -366,9 +373,9 @@ function Hub() {
             </div>
           )}
           {nav.folders.map(f => [f, boards.filter(b => b.board_folder_id === f.id)]).filter(x => x[1].length)
-            .map(([f, list]) => <Folder key={f.id} name={f.name} boards={list} current={id} pins={pins} onPin={pin}
+            .map(([f, list]) => <Folder key={f.id} name={f.name} boards={list} current={id} pins={pins} onPin={pin} to={home}
               {...(sprints[0]?.board_folder_id === f.id && { onNew: newSprint, suggest: nextSprintName(sprints[0].name, year) })} />)}
-          {boards.filter(b => !b.board_folder_id).map(b => <BoardLink key={b.id} board={b} current={id} pinned={pins.includes(b.id)} onPin={pin} />)}
+          {boards.filter(b => !b.board_folder_id).map(b => <BoardLink key={b.id} board={b} current={id} pinned={pins.includes(b.id)} onPin={pin} to={home} />)}
         </>}
         <button onClick={() => saveKey('')} title="Removes your monday API key from this browser"
           className="mt-4 w-full rounded-md px-2 py-1.5 text-left text-dim hover:bg-raise hover:text-ink">Sign out</button>
@@ -385,12 +392,18 @@ function Hub() {
                 {tabs.map(([label, v, t]) => {
                   // a team tab is the board of that team; List and Sprint Reporting keep the team picked in the filter
                   const active = t ? view === 'board' && team === t : view === v && !(team && v === 'board')
+                  const on = teamPins.includes(t)
                   return (
-                    <a key={label} href={path(v, t || (v === 'board' ? '' : team))} aria-current={active ? 'page' : undefined}
-                      className={`relative px-3 py-2 ${active ? 'text-ink' : 'text-dim hover:text-ink'}`}>
-                      {label}
-                      {active && <motion.span layoutId="tab-active" className="absolute inset-x-2 -bottom-px h-0.5 rounded bg-linear-to-r from-accent to-accent2" />}
-                    </a>
+                    <span key={label} className="group relative">
+                      <a href={path(v, t || (v === 'board' ? '' : team))} aria-current={active ? 'page' : undefined}
+                        className={`relative block px-3 py-2 ${active ? 'text-ink' : 'text-dim hover:text-ink'}`}>
+                        {label}
+                        {active && <motion.span layoutId="tab-active" className="absolute inset-x-2 -bottom-px h-0.5 rounded bg-linear-to-r from-accent to-accent2" />}
+                      </a>
+                      {t && <button onClick={() => pinTeam(t)} aria-pressed={on} aria-label={`${on ? 'Unpin' : 'Pin'} ${t}`}
+                        title={on ? 'Unpin this team' : 'Pin this team: its tab comes first and boards open on it'}
+                        className={`absolute -right-1 top-0 hidden text-[10px] group-focus-within:block group-hover:block ${on ? '' : 'opacity-50 grayscale hover:opacity-100'}`}>📌</button>}
+                    </span>
                   )
                 })}
               </nav>
