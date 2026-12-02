@@ -12,7 +12,7 @@ fragment I on Item {
 }`
 
 const QUERIES = {
-  me: 'query { me { name } }',
+  me: 'query { me { id name } }',
   nav: `query($ws: [ID!]) {
     folders(workspace_ids: $ws, limit: 100) { id name }
     boards(workspace_ids: $ws, limit: 200, state: active) { id name type board_folder_id items_count }

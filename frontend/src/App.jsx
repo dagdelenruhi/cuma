@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { api, forget, loadBoard, remember, saveKey, savedKey } from './api.js'
-import { groupBy, key, nextSprintName, split, sprintCopy, sprintDates, sprintState, stats } from './logic.js'
+import { assignees, filterItems, groupBy, key, nextSprintName, split, sprintCopy, sprintDates, sprintState, stats } from './logic.js'
 import { BoardView, ListView, ReportView } from './views.jsx'
+import { PeopleFilter } from './ui.jsx'
 import { TaskPanel } from './TaskPanel.jsx'
 import { GlobalSearch } from './Search.jsx'
 
@@ -143,7 +144,14 @@ function Hub() {
   const [board, setBoard] = useState(null)
   const [error, setError] = useState('')
   const [q, setQ] = useState('')
-  const [person, setPerson] = useState('')
+  const [picked, setPicked] = useState([])  // assignees picked in the avatar filter
+  const [me, setMe] = useState(null)  // the signed-in monday user: { id, name }
+  // Me mode, as in ClickUp: only my cards, on every board, until it is switched off
+  const [mine, setMine] = useState(() => { try { return localStorage.me_mode === '1' } catch { return false } })
+  const flipMine = () => {
+    setMine(!mine)
+    try { mine ? localStorage.removeItem('me_mode') : (localStorage.me_mode = '1') } catch {}
+  }
   const [openId, setOpenId] = useState(null)
   const [notice, setNotice] = useState('')
   const [theme, setTheme] = useState(document.documentElement.dataset.theme || 'dark')
@@ -156,6 +164,7 @@ function Hub() {
   const today = useMemo(() => new Date(new Date().toDateString()), [])
 
   useEffect(() => { api('nav').then(setNav).catch(e => setError(e.message)) }, [])
+  useEffect(() => { api('me').then(d => setMe(d.me)).catch(() => {}) }, [])  // without it the page works, minus Me mode
 
   const boards = useMemo(() => (nav ? nav.boards.filter(b => b.type === 'board')
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })) : []), [nav])
@@ -172,7 +181,7 @@ function Hub() {
   useEffect(() => {
     if (!valid) return
     let live = true
-    setBoard(null); setError(''); setQ(''); setPerson(''); setOpenId(wanted.current); wanted.current = null
+    setBoard(null); setError(''); setQ(''); setPicked([]); setOpenId(wanted.current); wanted.current = null
     // later pages are appended, so edits made while the rest loads stay; a card created meanwhile may come back in a page
     const add = p => setBoard(b => (b ? { ...b, items: [...b.items, ...p.items.filter(it => !b.items.some(x => x.id === it.id))] } : { ...p, loading: true }))
     const load = loadBoard(id, p => live && add(p))
@@ -205,14 +214,9 @@ function Hub() {
     return () => { live = false; clearInterval(timer) }
   }, [id, loaded])
 
-  const items = useMemo(() => {
-    const needle = key(q)
-    return (board?.items || []).filter(it =>
-      (!team || split(it.f['development team']).includes(team)) &&
-      (!person || split(it.f.assignee).includes(person)) &&
-      (!needle || key(it.name).includes(needle) || key(it.f.assignee).includes(needle)))
-  }, [board, team, person, q])
-  const people = useMemo(() => [...groupBy(board?.items || [], it => split(it.f.assignee)).keys()].sort(), [board])
+  const myName = mine && me?.name
+  const items = useMemo(() => filterItems(board?.items || [], { team, people: picked, me: myName, q }), [board, team, picked, myName, q])
+  const people = useMemo(() => assignees(filterItems(board?.items || [], { team }), me?.name), [board, team, me])
   const teams = useMemo(() => [...groupBy(board?.items || [], it => split(it.f['development team'])).keys()].sort(), [board])
   const folder = nav?.folders.find(f => f.id === boards.find(b => b.id === id)?.board_folder_id)
   const openItem = board?.items.find(it => it.id === openId)
@@ -237,9 +241,11 @@ function Hub() {
     const values = {}, label = (board.labels.status || []).find(l => key(l) === key(status))
     if (label) values[board.ids.status] = { label }
     if (team) values[board.ids['development team']] = { labels: [team] }
+    const own = mine && me && board.ids.assignee  // in Me mode a new card is mine, or it would vanish from the view at once
+    if (own) values[own] = { personsAndTeams: [{ id: Number(me.id), kind: 'person' }] }
     try {
       const made = (await api('create', { board: board.id, group: board.group, name, values: JSON.stringify(values) })).create_item
-      setBoard(b => remember({ ...b, items: [...b.items, { ...made, name, f: { status: label || '', 'development team': team || '', assignee: '' }, subitems: [] }] }))
+      setBoard(b => remember({ ...b, items: [...b.items, { ...made, name, f: { status: label || '', 'development team': team || '', assignee: own ? me.name : '' }, subitems: [] }] }))
     } catch (e) { setNotice(`Not created: ${e.message}`) }
   }
   // how is 'archive' or 'delete'; monday keeps both restorable (archive / recycle bin)
@@ -363,7 +369,7 @@ function Hub() {
                   )
                 })}
               </nav>
-              <div className="mb-1.5 flex flex-wrap gap-2">
+              <div className="mb-1.5 flex flex-wrap items-center gap-2">
                 {teams.length > 0 && (
                   <select aria-label="Team" value={team || ''} onChange={e => { location.hash = path(view, e.target.value) }}
                     className="rounded-lg border border-line bg-panel px-2 py-1.5 outline-none focus:border-accent">
@@ -371,12 +377,10 @@ function Hub() {
                     {teams.map(t => <option key={t}>{t}</option>)}
                   </select>
                 )}
-                {people.length > 0 && (
-                  <select aria-label="Assignee" value={person} onChange={e => setPerson(e.target.value)}
-                    className="rounded-lg border border-line bg-panel px-2 py-1.5 outline-none focus:border-accent">
-                    <option value="">Everyone</option>
-                    {people.map(p => <option key={p}>{p}</option>)}
-                  </select>
+                <PeopleFilter people={people} picked={picked} onToggle={n => setPicked(picked.includes(n) ? picked.filter(x => x !== n) : [...picked, n])} />
+                {me && (
+                  <button onClick={flipMine} aria-pressed={mine} title={mine ? 'Me mode is on: only cards assigned to you, or with a subtask you own. Click to show everyone’s.' : 'Me mode: show only your cards, on every board'}
+                    className={`rounded-lg border px-2.5 py-1.5 font-medium ${mine ? 'border-accent bg-accent text-white' : 'border-line bg-panel text-dim hover:text-ink'}`}>Me</button>
                 )}
                 <input type="search" value={q} onChange={e => setQ(e.target.value)} placeholder="Search tasks or assignees" aria-label="Search tasks"
                   className="w-64 rounded-lg border border-line bg-panel px-3 py-1.5 outline-none focus:border-accent" />
