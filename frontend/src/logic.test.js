@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { byAssignee, byStatus, labelOptions, nextSprintName, linkTarget, looksLikeMarkdown, sprintCopy, opsParts, listGroups, normalize, sprintDates, sprintState, stats, statusRank, STATUS_ORDER } from './logic.js'
+import { movePin, pinnedBoards, togglePin, assignees, filterItems, byAssignee, byStatus, labelOptions, nextSprintName, linkTarget, looksLikeMarkdown, sprintCopy, opsParts, listGroups, normalize, sprintDates, sprintState, stats, statusRank, STATUS_ORDER } from './logic.js'
 
 const item = (status, extra = {}) => ({ f: { status, assignee: '', 'sprint points': '', 'due date': '', ...extra } })
 
@@ -112,4 +112,29 @@ test('the next sprint follows on from the latest one', () => {
   assert.equal(nextSprintName('Sprint 14 (16/11 - 30/11)', 2026), 'Sprint 15 (01/12 - 15/12)')
   assert.equal(nextSprintName('Sprint 15 (21/12 - 3/1)', 2026), 'Sprint 16 (04/01 - 17/01)')
   assert.equal(nextSprintName('Roadmap 2026', 2026), null)
+})
+
+test('filters: team, any of the picked people, Me mode with subtask owners, and text', () => {
+  const sub = owner => ({ column_values: [{ column: { title: 'Owner' }, text: owner }] })
+  const card = (name, assignee, team, subitems = []) => ({ name, f: { assignee, 'development team': team }, subitems })
+  const items = [card('a', 'Kamil', 'Nights Watch'), card('b', 'Taner, Tugay', 'Nights Watch'), card('c', 'Ruhi', 'Other', [sub('Tugay')]), card('d', '', 'Other')]
+  const names = f => filterItems(items, f).map(it => it.name).join('')
+  assert.equal(names({}), 'abcd')
+  assert.equal(names({ team: 'Other' }), 'cd')
+  assert.equal(names({ people: ['Kamil', 'Taner'] }), 'ab')
+  assert.equal(names({ me: 'Tugay' }), 'bc')
+  assert.equal(names({ me: 'Tugay', people: ['Ruhi'] }), 'c')
+  assert.equal(names({ me: 'Tugay', team: 'Nights Watch' }), 'b')
+  assert.equal(names({ q: 'ruh' }), 'c')
+  assert.deepEqual(assignees(items, 'Tugay'), [{ name: 'Tugay', count: 1 }, { name: 'Kamil', count: 1 }, { name: 'Ruhi', count: 1 }, { name: 'Taner', count: 1 }])
+})
+
+test('pinned boards keep the order they were dragged into and forget deleted boards', () => {
+  assert.deepEqual(togglePin(['a'], 'b'), ['a', 'b'])
+  assert.deepEqual(togglePin(['a', 'b'], 'a'), ['b'])
+  assert.deepEqual(movePin(['a', 'b', 'c'], 'a', 'c'), ['b', 'c', 'a'])
+  assert.deepEqual(movePin(['a', 'b', 'c'], 'c', 'a'), ['c', 'a', 'b'])
+  assert.deepEqual(movePin(['a', 'b', 'c'], 'a', 'b'), ['b', 'a', 'c'])
+  assert.deepEqual(movePin(['a', 'b'], 'x', 'a'), ['a', 'b'])
+  assert.deepEqual(pinnedBoards(['2', 'gone', '1'], [{ id: '1' }, { id: '2' }]), [{ id: '2' }, { id: '1' }])
 })

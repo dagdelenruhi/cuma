@@ -12,7 +12,7 @@ fragment I on Item {
 }`
 
 const QUERIES = {
-  me: 'query { me { name } }',
+  me: 'query { me { id name } }',
   nav: `query($ws: [ID!]) {
     folders(workspace_ids: $ws, limit: 100) { id name }
     boards(workspace_ids: $ws, limit: 200, state: active) { id name type board_folder_id items_count }
@@ -21,7 +21,11 @@ const QUERIES = {
     boards(ids: $id) { id name columns { id title type settings_str } items_page(limit: 200) { cursor items { ...I } } }
   }` + ITEM,
   page: 'query($cursor: String!) { next_items_page(cursor: $cursor, limit: 200) { cursor items { ...I } } }' + ITEM,
-  item: 'query($id: [ID!]) { items(ids: $id) { id updates(limit: 50) { id text_body created_at creator { name } } } }',
+  // public_url is a link to monday's file store that needs no sign-in and stops working after about an hour, so it is read when a card opens
+  item: `query($id: [ID!]) {
+    items(ids: $id) { id assets { ...A } updates(limit: 50) { id text_body created_at creator { name } assets { ...A } } }
+  }
+  fragment A on Asset { id name file_extension public_url }`,
   // shortcut: matches card names only, 10 per board; switch to monday's search API if descriptions must be searched too.
   search: `query($ids: [ID!], $q: CompareValue!) {
     boards(ids: $ids, limit: 200) {

@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react'
 import { animate, AnimatePresence, motion } from 'motion/react'
 import { Bar, BarChart, Cell, LabelList, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis } from 'recharts'
 import { byAssignee, byStatus, FINDING, opsParts, subField, hashColor, isDone, key, listGroups, points, stats, statusColor } from './logic.js'
-import { AddTask, Avatars, Due, Flag, Panel, Pill, Tags } from './ui.jsx'
+import { AddTask, Avatars, Copy, Due, Flag, Panel, Pill, Tags } from './ui.jsx'
 
 const COLS = 'grid grid-cols-[minmax(0,1fr)_110px_80px_100px_60px] items-center gap-3 px-3'
+const COPY = 'rounded border border-line bg-raise px-1.5 py-px text-[10px] font-medium text-dim shadow hover:text-ink'
 const TIP = { background: 'var(--color-panel)', border: '1px solid var(--color-line)', borderRadius: 8, fontSize: 12 }
 const Subtasks = ({ item }) => {
   const found = opsParts(item.subitems)[FINDING].filter(s => !isDone(subField(s, 'status'))).length  // open findings only
@@ -111,7 +112,7 @@ export function BoardView({ items, today, onOpen, onChange, onCreate }) {
             <h3 className="mb-2 flex items-center gap-2 px-1"><Pill status={status} /><span className="text-xs text-dim">{cards.length}</span>
               <button onClick={toggle} aria-expanded title="Collapse column" className="ml-auto px-1 text-dim hover:text-ink">⇤</button></h3>
             {cards.map((it, i) => (
-              <div key={it.id} draggable onDragStart={e => e.dataTransfer.setData('text/plain', it.id)} className="mb-2">
+              <div key={it.id} draggable onDragStart={e => e.dataTransfer.setData('text/plain', it.id)} className="group relative mb-2">
               <motion.button onClick={() => onOpen(it.id)}
                 initial={many ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0, transition: { delay: Math.min(i, 10) * 0.03 } }}
                 whileHover={{ y: -3, scale: 1.01 }} whileTap={{ scale: 0.98 }}
@@ -125,6 +126,10 @@ export function BoardView({ items, today, onOpen, onChange, onCreate }) {
                   <span className="flex flex-wrap items-center gap-1.5"><Tags text={it.f.tags} /><Subtasks item={it} /></span>
                 )}
               </motion.button>
+              <span className="absolute right-1.5 top-1.5 hidden gap-1 group-focus-within:flex group-hover:flex">
+                <Copy text={it.id} label="ID" title={`Copy the card id ${it.id}`} className={COPY} />
+                {it.url && <Copy text={it.url} label="Link" title="Copy the card's monday link" className={COPY} />}
+              </span>
               </div>
             ))}
             <AddTask onCreate={name => onCreate(name, status)} />

@@ -116,6 +116,35 @@ export function opsParts(subitems) {
   return { ...Object.fromEntries(tags.map(t => [t, subitems.filter(s => tag(s) === t)])), rest: subitems.filter(s => !tag(s)) }
 }
 
+// The filters above the views. people: cards assigned to any of these names; me: Me mode as in ClickUp, only the cards assigned
+// to this name or carrying a subtask owned by it; q: text in the card's name or assignees.
+export const isMine = (it, me) => split(it.f.assignee).includes(me) || it.subitems.some(s => split(subField(s, 'owner')).includes(me))
+export function filterItems(items, { team, people = [], me, q } = {}) {
+  const needle = key(q)
+  return items.filter(it =>
+    (!team || split(it.f['development team']).includes(team)) &&
+    (!people.length || split(it.f.assignee).some(n => people.includes(n))) &&
+    (!me || isMine(it, me)) &&
+    (!needle || key(it.name).includes(needle) || key(it.f.assignee).includes(needle)))
+}
+// The assignees offered as filter avatars with their card counts: `first` (the signed-in user) leads, the rest go by name.
+export function assignees(items, first) {
+  return [...groupBy(items, it => split(it.f.assignee))].map(([name, list]) => ({ name, count: list.length }))
+    .sort((a, b) => (b.name === first) - (a.name === first) || a.name.localeCompare(b.name))
+}
+
+// Pinned boards are a list of board ids in the user's own order. Boards deleted since are left out when shown.
+export const pinnedBoards = (ids, boards) => ids.map(id => boards.find(b => b.id === id)).filter(Boolean)
+export const togglePin = (ids, id) => (ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id])
+// Dragging `id` onto `onto` gives it that place: the rows between move one step towards where it came from.
+export function movePin(ids, id, onto) {
+  const to = ids.indexOf(onto)
+  if (!ids.includes(id) || to < 0 || id === onto) return ids
+  const next = ids.filter(x => x !== id)
+  next.splice(to, 0, id)
+  return next
+}
+
 // A pasted monday link (or a bare item id) names a card or a board; anything else is a text search.
 export function linkTarget(text) {
   if (/^\d{6,}$/.test(text)) return { item: text }

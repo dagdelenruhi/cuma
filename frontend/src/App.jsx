@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { api, forget, loadBoard, remember, saveKey, savedKey } from './api.js'
-import { groupBy, key, nextSprintName, split, sprintCopy, sprintDates, sprintState, stats } from './logic.js'
+import { assignees, filterItems, groupBy, key, movePin, nextSprintName, pinnedBoards, split, sprintCopy, sprintDates, sprintState, stats, togglePin } from './logic.js'
 import { BoardView, ListView, ReportView } from './views.jsx'
+import { PeopleFilter } from './ui.jsx'
 import { TaskPanel } from './TaskPanel.jsx'
 import { GlobalSearch } from './Search.jsx'
 
@@ -21,7 +22,7 @@ function useHash() {
   return hash
 }
 
-function Folder({ name, boards, current, onNew, suggest }) {
+function Folder({ name, boards, current, onNew, suggest, pins, onPin, to }) {
   const [open, setOpen] = useState(name === 'Sprints' || boards.some(b => b.id === current))
   const [draft, setDraft] = useState(null)  // the new sprint's name while it is being typed; 'busy' while monday copies the board
   const submit = async e => {
@@ -35,7 +36,7 @@ function Folder({ name, boards, current, onNew, suggest }) {
       <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-dim hover:text-ink">
         <motion.span animate={{ rotate: open ? 90 : 0 }}>▸</motion.span>{name}
       </button>
-      {open && boards.map(b => <BoardLink key={b.id} board={b} current={current} indent />)}
+      {open && boards.map(b => <BoardLink key={b.id} board={b} current={current} indent pinned={pins.includes(b.id)} onPin={onPin} to={to} />)}
       {open && onNew && (draft === null
         ? <button onClick={() => setDraft(suggest || '')} className="w-full rounded-md py-1.5 pl-6 pr-2 text-left text-dim hover:bg-raise/60 hover:text-ink">+ New sprint</button>
         : <form onSubmit={submit} className="py-1 pl-6 pr-2">
@@ -48,15 +49,25 @@ function Folder({ name, boards, current, onNew, suggest }) {
   )
 }
 
-function BoardLink({ board, current, indent }) {
+const PIN = 'application/x-cuma-pin'  // what a dragged pinned board carries, so a card dropped on the sidebar is not taken for one
+
+// The pin button takes the place of the card count while the row is hovered or focused.
+// drag: the handlers of a row in the Pinned list. Such a row is a second copy of the board's link, so it leaves the sliding
+// highlight to the copy in the folder: two elements on screen must not share a layoutId.
+function BoardLink({ board, current, indent, pinned, onPin, drag, to }) {
   const active = board.id === current
+  const Mark = drag ? 'span' : motion.span
   return (
-    <a href={`#/${board.id}/list`} aria-current={active ? 'page' : undefined}
-      className={`relative flex justify-between gap-2 rounded-md py-1.5 pr-2 ${indent ? 'pl-6' : 'pl-2'} ${active ? 'text-ink' : 'text-ink/85 hover:bg-raise/60'}`}>
-      {active && <motion.span layoutId="side-active" className="absolute inset-0 rounded-md bg-linear-to-r from-accent/30 to-accent2/10 ring-1 ring-accent/40" />}
-      <span className="relative truncate">{board.name}</span>
-      <span className="relative text-xs text-dim">{board.items_count}</span>
-    </a>
+    <div className="group relative" {...drag}>
+      <a href={to(board.id)} draggable={false} aria-current={active ? 'page' : undefined}
+        className={`relative flex justify-between gap-2 rounded-md py-1.5 pr-2 ${indent ? 'pl-6' : 'pl-2'} ${active ? 'text-ink' : 'text-ink/85 hover:bg-raise/60'}`}>
+        {active && <Mark {...(!drag && { layoutId: 'side-active' })} className="absolute inset-0 rounded-md bg-linear-to-r from-accent/30 to-accent2/10 ring-1 ring-accent/40" />}
+        <span className="relative truncate">{board.name}</span>
+        <span className="relative text-xs text-dim group-focus-within:invisible group-hover:invisible">{board.items_count}</span>
+      </a>
+      <button onClick={() => onPin(board.id)} aria-pressed={pinned} aria-label={`${pinned ? 'Unpin' : 'Pin'} ${board.name}`} title={pinned ? 'Unpin' : 'Pin to the top of the sidebar'}
+        className={`absolute right-1 top-1/2 hidden -translate-y-1/2 rounded px-1 text-xs hover:bg-raise group-focus-within:block group-hover:block ${pinned ? '' : 'opacity-50 grayscale hover:opacity-100'}`}>📌</button>
+    </div>
   )
 }
 
@@ -143,9 +154,24 @@ function Hub() {
   const [board, setBoard] = useState(null)
   const [error, setError] = useState('')
   const [q, setQ] = useState('')
-  const [person, setPerson] = useState('')
+  const [picked, setPicked] = useState([])  // assignees picked in the avatar filter
+  const [me, setMe] = useState(null)  // the signed-in monday user: { id, name }
+  // Me mode, as in ClickUp: only my cards, on every board, until it is switched off
+  const [mine, setMine] = useState(() => { try { return localStorage.me_mode === '1' } catch { return false } })
+  const flipMine = () => {
+    setMine(!mine)
+    try { mine ? localStorage.removeItem('me_mode') : (localStorage.me_mode = '1') } catch {}
+  }
   const [openId, setOpenId] = useState(null)
   const [notice, setNotice] = useState('')
+  // Pinned boards: ids in the user's own order, kept in this browser
+  const [pins, setPins] = useState(() => { try { return [].concat(JSON.parse(localStorage.pins || '[]')) } catch { return [] } })
+  const savePins = next => { setPins(next); try { localStorage.pins = JSON.stringify(next) } catch {} }
+  const pin = boardId => savePins(togglePin(pins, boardId))
+  // Pinned teams: their tabs come first, and a board opens on the first of them instead of the list of every team
+  const [teamPins, setTeamPins] = useState(() => { try { return [].concat(JSON.parse(localStorage.team_pins || '[]')) } catch { return [] } })
+  const pinTeam = t => { const next = togglePin(teamPins, t); setTeamPins(next); try { localStorage.team_pins = JSON.stringify(next) } catch {} }
+  const home = boardId => `#/${boardId}/${teamPins[0] ? 'board/' + encodeURIComponent(teamPins[0]) : 'list'}`
   const [theme, setTheme] = useState(document.documentElement.dataset.theme || 'dark')
   const flip = () => {
     const next = theme === 'light' ? 'dark' : 'light'
@@ -156,6 +182,7 @@ function Hub() {
   const today = useMemo(() => new Date(new Date().toDateString()), [])
 
   useEffect(() => { api('nav').then(setNav).catch(e => setError(e.message)) }, [])
+  useEffect(() => { api('me').then(d => setMe(d.me)).catch(() => {}) }, [])  // without it the page works, minus Me mode
 
   const boards = useMemo(() => (nav ? nav.boards.filter(b => b.type === 'board')
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })) : []), [nav])
@@ -165,14 +192,14 @@ function Hub() {
     if (!nav || valid) return
     const now = new Date(), sprints = boards.filter(b => sprintDates(b.name, now.getFullYear()))
     const first = sprints.find(b => sprintState(sprintDates(b.name, now.getFullYear()), now) === 'In progress') || sprints[0] || boards[0]
-    if (first) location.replace(`#/${first.id}/list`)
+    if (first) location.replace(home(first.id))
     else setError('No boards found in the workspace.')
   }, [nav, valid, boards])
 
   useEffect(() => {
     if (!valid) return
     let live = true
-    setBoard(null); setError(''); setQ(''); setPerson(''); setOpenId(wanted.current); wanted.current = null
+    setBoard(null); setError(''); setQ(''); setPicked([]); setOpenId(wanted.current); wanted.current = null
     // later pages are appended, so edits made while the rest loads stay; a card created meanwhile may come back in a page
     const add = p => setBoard(b => (b ? { ...b, items: [...b.items, ...p.items.filter(it => !b.items.some(x => x.id === it.id))] } : { ...p, loading: true }))
     const load = loadBoard(id, p => live && add(p))
@@ -205,14 +232,9 @@ function Hub() {
     return () => { live = false; clearInterval(timer) }
   }, [id, loaded])
 
-  const items = useMemo(() => {
-    const needle = key(q)
-    return (board?.items || []).filter(it =>
-      (!team || split(it.f['development team']).includes(team)) &&
-      (!person || split(it.f.assignee).includes(person)) &&
-      (!needle || key(it.name).includes(needle) || key(it.f.assignee).includes(needle)))
-  }, [board, team, person, q])
-  const people = useMemo(() => [...groupBy(board?.items || [], it => split(it.f.assignee)).keys()].sort(), [board])
+  const myName = mine && me?.name
+  const items = useMemo(() => filterItems(board?.items || [], { team, people: picked, me: myName, q }), [board, team, picked, myName, q])
+  const people = useMemo(() => assignees(filterItems(board?.items || [], { team }), me?.name), [board, team, me])
   const teams = useMemo(() => [...groupBy(board?.items || [], it => split(it.f['development team'])).keys()].sort(), [board])
   const folder = nav?.folders.find(f => f.id === boards.find(b => b.id === id)?.board_folder_id)
   const openItem = board?.items.find(it => it.id === openId)
@@ -237,9 +259,11 @@ function Hub() {
     const values = {}, label = (board.labels.status || []).find(l => key(l) === key(status))
     if (label) values[board.ids.status] = { label }
     if (team) values[board.ids['development team']] = { labels: [team] }
+    const own = mine && me && board.ids.assignee  // in Me mode a new card is mine, or it would vanish from the view at once
+    if (own) values[own] = { personsAndTeams: [{ id: Number(me.id), kind: 'person' }] }
     try {
       const made = (await api('create', { board: board.id, group: board.group, name, values: JSON.stringify(values) })).create_item
-      setBoard(b => remember({ ...b, items: [...b.items, { ...made, name, f: { status: label || '', 'development team': team || '', assignee: '' }, subitems: [] }] }))
+      setBoard(b => remember({ ...b, items: [...b.items, { ...made, name, f: { status: label || '', 'development team': team || '', assignee: own ? me.name : '' }, subitems: [] }] }))
     } catch (e) { setNotice(`Not created: ${e.message}`) }
   }
   // how is 'archive' or 'delete'; monday keeps both restorable (archive / recycle bin)
@@ -310,20 +334,23 @@ function Hub() {
     try {
       const made = (await api('duplicate', { board: latest.id, name, folder: latest.board_folder_id })).duplicate_board.board
       setNav(await api('nav'))
-      location.hash = `#/${made.id}/list`
+      location.hash = home(made.id)
       return true
     } catch (e) { setNotice(`Sprint not created: ${e.message}`) }
   }
   const go = (boardId, itemId) => {
     if (!boards.some(b => b.id === boardId)) return false
     if (boardId === id) setOpenId(itemId || null)
-    else { wanted.current = itemId || null; location.hash = `#/${boardId}/list` }
+    else { wanted.current = itemId || null; location.hash = home(boardId) }
     return true
   }
 
   const View = view === 'board' ? BoardView : view === 'report' ? ReportView : ListView
   const path = (v, t) => `#/${id}/${v}${t ? '/' + encodeURIComponent(t) : ''}`
-  const tabs = [['List', 'list'], ['Board', 'board'], ['Sprint Reporting', 'report'], ...teams.map(t => [t, 'board', t])]
+  const tab = t => [t, 'board', t]
+  const tabs = [...teamPins.filter(t => teams.includes(t)).map(tab), ['List', 'list'], ['Board', 'board'], ['Sprint Reporting', 'report'], ...teams.filter(t => !teamPins.includes(t)).map(tab)]
+  // A team with no cards on this board (a pinned team on a board it does not work on, or an old link): show every team instead
+  useEffect(() => { if (loaded && board.id === id && team && !teams.includes(team)) location.replace(path(view, '')) }, [loaded, board, id, team, teams])
 
   return (
     <div className="flex h-screen max-md:h-auto max-md:flex-col">
@@ -334,10 +361,21 @@ function Hub() {
             className="ml-auto grid size-7 place-items-center rounded-md text-base text-dim hover:bg-raise hover:text-ink">{theme === 'light' ? '☾' : '☀'}</button>
         </p>
         {nav && <>
+          {pinnedBoards(pins, boards).length > 0 && (
+            <div className="mb-2 border-b border-line pb-2">
+              <p className="px-2 py-1 text-xs text-dim" title="Drag a board to change its place. Pins are saved in this browser.">Pinned</p>
+              {pinnedBoards(pins, boards).map(b => <BoardLink key={b.id} board={b} current={id} pinned onPin={pin} to={home} drag={{
+                draggable: true,
+                onDragStart: e => e.dataTransfer.setData(PIN, b.id),
+                onDragOver: e => e.dataTransfer.types.includes(PIN) && e.preventDefault(),
+                onDrop: e => savePins(movePin(pins, e.dataTransfer.getData(PIN), b.id)),
+              }} />)}
+            </div>
+          )}
           {nav.folders.map(f => [f, boards.filter(b => b.board_folder_id === f.id)]).filter(x => x[1].length)
-            .map(([f, list]) => <Folder key={f.id} name={f.name} boards={list} current={id}
+            .map(([f, list]) => <Folder key={f.id} name={f.name} boards={list} current={id} pins={pins} onPin={pin} to={home}
               {...(sprints[0]?.board_folder_id === f.id && { onNew: newSprint, suggest: nextSprintName(sprints[0].name, year) })} />)}
-          {boards.filter(b => !b.board_folder_id).map(b => <BoardLink key={b.id} board={b} current={id} />)}
+          {boards.filter(b => !b.board_folder_id).map(b => <BoardLink key={b.id} board={b} current={id} pinned={pins.includes(b.id)} onPin={pin} to={home} />)}
         </>}
         <button onClick={() => saveKey('')} title="Removes your monday API key from this browser"
           className="mt-4 w-full rounded-md px-2 py-1.5 text-left text-dim hover:bg-raise hover:text-ink">Sign out</button>
@@ -354,16 +392,22 @@ function Hub() {
                 {tabs.map(([label, v, t]) => {
                   // a team tab is the board of that team; List and Sprint Reporting keep the team picked in the filter
                   const active = t ? view === 'board' && team === t : view === v && !(team && v === 'board')
+                  const on = teamPins.includes(t)
                   return (
-                    <a key={label} href={path(v, t || (v === 'board' ? '' : team))} aria-current={active ? 'page' : undefined}
-                      className={`relative px-3 py-2 ${active ? 'text-ink' : 'text-dim hover:text-ink'}`}>
-                      {label}
-                      {active && <motion.span layoutId="tab-active" className="absolute inset-x-2 -bottom-px h-0.5 rounded bg-linear-to-r from-accent to-accent2" />}
-                    </a>
+                    <span key={label} className="group relative">
+                      <a href={path(v, t || (v === 'board' ? '' : team))} aria-current={active ? 'page' : undefined}
+                        className={`relative block px-3 py-2 ${active ? 'text-ink' : 'text-dim hover:text-ink'}`}>
+                        {label}
+                        {active && <motion.span layoutId="tab-active" className="absolute inset-x-2 -bottom-px h-0.5 rounded bg-linear-to-r from-accent to-accent2" />}
+                      </a>
+                      {t && <button onClick={() => pinTeam(t)} aria-pressed={on} aria-label={`${on ? 'Unpin' : 'Pin'} ${t}`}
+                        title={on ? 'Unpin this team' : 'Pin this team: its tab comes first and boards open on it'}
+                        className={`absolute -right-1 top-0 hidden text-[10px] group-focus-within:block group-hover:block ${on ? '' : 'opacity-50 grayscale hover:opacity-100'}`}>📌</button>}
+                    </span>
                   )
                 })}
               </nav>
-              <div className="mb-1.5 flex flex-wrap gap-2">
+              <div className="mb-1.5 flex flex-wrap items-center gap-2">
                 {teams.length > 0 && (
                   <select aria-label="Team" value={team || ''} onChange={e => { location.hash = path(view, e.target.value) }}
                     className="rounded-lg border border-line bg-panel px-2 py-1.5 outline-none focus:border-accent">
@@ -371,12 +415,10 @@ function Hub() {
                     {teams.map(t => <option key={t}>{t}</option>)}
                   </select>
                 )}
-                {people.length > 0 && (
-                  <select aria-label="Assignee" value={person} onChange={e => setPerson(e.target.value)}
-                    className="rounded-lg border border-line bg-panel px-2 py-1.5 outline-none focus:border-accent">
-                    <option value="">Everyone</option>
-                    {people.map(p => <option key={p}>{p}</option>)}
-                  </select>
+                <PeopleFilter people={people} picked={picked} onToggle={n => setPicked(picked.includes(n) ? picked.filter(x => x !== n) : [...picked, n])} />
+                {me && (
+                  <button onClick={flipMine} aria-pressed={mine} title={mine ? 'Me mode is on: only cards assigned to you, or with a subtask you own. Click to show everyone’s.' : 'Me mode: show only your cards, on every board'}
+                    className={`rounded-lg border px-2.5 py-1.5 font-medium ${mine ? 'border-accent bg-accent text-white' : 'border-line bg-panel text-dim hover:text-ink'}`}>Me</button>
                 )}
                 <input type="search" value={q} onChange={e => setQ(e.target.value)} placeholder="Search tasks or assignees" aria-label="Search tasks"
                   className="w-64 rounded-lg border border-line bg-panel px-3 py-1.5 outline-none focus:border-accent" />

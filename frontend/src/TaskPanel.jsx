@@ -5,7 +5,7 @@ import StarterKit from '@tiptap/starter-kit'
 import { Markdown } from '@tiptap/markdown'
 import { api } from './api.js'
 import { FINDING, isDone, key, labelOptions, looksLikeMarkdown, OPS, opsParts, subField, PRIORITY_COLOR, safeUrl, split, statusColor, STATUS_ORDER } from './logic.js'
-import { AddTask, Avatars, Flag, Pill, Tags } from './ui.jsx'
+import { AddTask, Avatars, Copy, Flag, Pill, Tags } from './ui.jsx'
 
 const EXTRA = ['type', 'product module', 'release status', 'development team', 'epic', 'product manager', 'target quarter', 'company id', 'ready for qa date']
 const Row = ({ label, wide, children }) => <><dt className="text-dim">{label}</dt><dd className={wide ? 'min-w-0 md:col-span-3' : 'min-w-0'}>{children || '–'}</dd></>
@@ -140,6 +140,24 @@ function Description({ text, onSave }) {
   )
 }
 
+// Files attached to a card or a comment: pictures as thumbnails, other files by name. Each opens in a new tab.
+const IMAGE = ['.png', '.jpg', '.jpeg', '.gif', '.webp']
+function Files({ assets }) {
+  return (
+    <ul className="flex flex-wrap gap-2">
+      {assets.filter(a => safeUrl(a.public_url)).map(a => (
+        <li key={a.id}>
+          <a href={a.public_url} target="_blank" rel="noopener noreferrer" title={a.name} className="block overflow-hidden rounded-lg border border-line bg-panel hover:border-accent">
+            {IMAGE.includes(key(a.file_extension))
+              ? <img src={a.public_url} alt={a.name} loading="lazy" className="h-28 max-w-56 object-cover" />
+              : <span className="block max-w-56 truncate px-2.5 py-1.5 text-xs">📎 {a.name}</span>}
+          </a>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 function SubRow({ sub, onEdit, onDelete }) {
   const status = subField(sub, 'status'), done = isDone(status)
   const rename = e => { const v = e.target.value.trim(); if (v) onEdit(sub, 'name', v); else e.target.value = sub.name }
@@ -185,6 +203,7 @@ function SubList({ title, big, subs, label, item, tag, sub }) {
 
 export function TaskPanel({ board, item, onChange, onRemove, sub, sprints, onPlan, onGo, onOpenLinked, onClose }) {
   const [updates, setUpdates] = useState(null)
+  const [files, setFiles] = useState([])  // what is attached to the card itself; a comment's files come with the comment
   const [error, setError] = useState('')
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState('')  // 'busy', or why the comment was not sent
@@ -192,7 +211,7 @@ export function TaskPanel({ board, item, onChange, onRemove, sub, sprints, onPla
 
   useEffect(() => {
     let live = true
-    api('item', { id: item.id }).then(d => live && setUpdates(d.items[0]?.updates || [])).catch(e => live && setError(e.message))
+    api('item', { id: item.id }).then(d => { if (live) { setUpdates(d.items[0]?.updates || []); setFiles(d.items[0]?.assets || []) } }).catch(e => live && setError(e.message))
     return () => { live = false }
   }, [item.id])
 
@@ -230,6 +249,8 @@ export function TaskPanel({ board, item, onChange, onRemove, sub, sprints, onPla
         className="flex h-full w-[min(1100px,96vw)] border-l border-line bg-bg shadow-2xl max-md:flex-col">
         <article className="min-w-0 flex-1 overflow-auto p-8">
           <p className="text-dim">{board.name}
+            {' · '}<Copy text={item.id} label={`#${item.id}`} title="Copy the card id" className="hover:text-ink" />
+            {safeUrl(item.url) && <> · <Copy text={item.url} label="Copy link" title="Copy the card's monday link; pasted into the search box here, it opens this card" className={link} /></>}
             {safeUrl(item.url) && <> · <a className={link} href={item.url} target="_blank" rel="noopener">Open in monday</a></>}
             {clickup && <> · <a className={link} href={clickup} target="_blank" rel="noopener">ClickUp</a></>}
           </p>
@@ -268,6 +289,7 @@ export function TaskPanel({ board, item, onChange, onRemove, sub, sprints, onPla
           {board.ids.description
             ? <Description text={f.description} onSave={set('description')} />
             : <p className="whitespace-pre-wrap break-words leading-relaxed text-ink/85">{f.description || 'No description.'}</p>}
+          {files.length > 0 && <><h3 className="mb-2 mt-7 font-semibold">Attachments · {files.length}</h3><Files assets={files} /></>}
           <h3 className="mb-2 mt-7 font-semibold">Fields</h3>
           <dl className="grid grid-cols-[160px_1fr] gap-x-3 gap-y-2.5 rounded-xl border border-line bg-panel/60 p-4">
             {EXTRA.filter(k => k in board.titles).map(k => <Row key={k} label={board.titles[k]}>{f[k]}</Row>)}
@@ -287,6 +309,7 @@ export function TaskPanel({ board, item, onChange, onRemove, sub, sprints, onPla
                 <b>{u.creator?.name || 'Unknown'}</b>
                 <time className="ml-2 text-xs text-dim">{new Date(u.created_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}</time>
                 <Clamp className="mt-1 whitespace-pre-wrap break-words text-xs text-ink/85">{u.text_body}</Clamp>
+                {u.assets?.length > 0 && <div className="mt-2"><Files assets={u.assets} /></div>}
               </div>
             ))}
         </article>
