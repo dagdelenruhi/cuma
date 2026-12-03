@@ -89,17 +89,21 @@ export function ListView({ items, today, onOpen, onCreate }) {
 export function BoardView({ items, today, onOpen, onChange, onCreate }) {
   const many = items.length > 300  // skip entrance animations on huge boards
   const [fold, setFold] = useState({})  // columns folded or opened by hand; untouched ones fold to a narrow strip only while empty
+  const [over, setOver] = useState(null)  // the column a card is dragged over, lit in its own status colour
   return (
     <div className="mt-4 flex items-start gap-3 overflow-x-auto pb-4">
       {byStatus(items, true).map(([status, cards]) => {
-        const c = statusColor(status), k = key(status), folded = fold[k] ?? cards.length === 0
+        const c = statusColor(status), k = key(status), folded = fold[k] ?? cards.length === 0, hot = over === k
         const drop = {
-          onDragOver: e => e.preventDefault(),
-          onDrop: e => { const it = items.find(x => x.id === e.dataTransfer.getData('text/plain')); if (it) onChange(it, 'status', status) },
+          onDragOver: e => { e.preventDefault(); if (e.dataTransfer.types.includes('text/plain')) setOver(k) },
+          onDragLeave: e => { if (!e.currentTarget.contains(e.relatedTarget)) setOver(null) },  // leaving for a card inside the column is not leaving
+          onDrop: e => { setOver(null); const it = items.find(x => x.id === e.dataTransfer.getData('text/plain')); if (it) onChange(it, 'status', status) },
         }
+        const glow = hot ? `0 0 0 2px ${c}, 0 10px 30px -10px ${c}` : undefined
         const toggle = () => setFold(f => ({ ...f, [k]: !folded }))
         if (folded) return (
-          <section key={k} aria-label={status || 'No status'} {...drop} className="flex-none rounded-xl border border-line" style={{ borderTopColor: c }}>
+          <section key={k} aria-label={status || 'No status'} {...drop} className="flex-none rounded-xl border border-line transition-shadow duration-150"
+            style={{ borderTopColor: c, boxShadow: glow, background: hot ? `color-mix(in srgb, ${c} 18%, transparent)` : undefined }}>
             <button onClick={toggle} aria-expanded={false} title="Expand column"
               className="flex min-h-40 items-center gap-2 px-2 py-3 text-[11px] font-semibold uppercase tracking-wide text-dim [writing-mode:vertical-rl] hover:text-ink">
               <span className="size-2 rounded-full" style={{ background: c }} />{status || 'No status'}<span>{cards.length}</span>
@@ -107,12 +111,13 @@ export function BoardView({ items, today, onOpen, onChange, onCreate }) {
           </section>
         )
         return (
-          <section key={k} aria-label={status || 'No status'} {...drop} className="w-[270px] flex-none rounded-xl border border-line p-2"
-            style={{ background: `linear-gradient(180deg, color-mix(in srgb, ${c} 14%, transparent), transparent 160px)`, borderTopColor: c }}>
+          <section key={k} aria-label={status || 'No status'} {...drop} className="w-[270px] flex-none rounded-xl border border-line p-2 transition-shadow duration-150"
+            style={{ background: hot ? `linear-gradient(180deg, color-mix(in srgb, ${c} 26%, transparent), color-mix(in srgb, ${c} 8%, transparent))`
+              : `linear-gradient(180deg, color-mix(in srgb, ${c} 14%, transparent), transparent 160px)`, borderTopColor: c, boxShadow: glow }}>
             <h3 className="mb-2 flex items-center gap-2 px-1"><Pill status={status} /><span className="text-xs text-dim">{cards.length}</span>
               <button onClick={toggle} aria-expanded title="Collapse column" className="ml-auto px-1 text-dim hover:text-ink">⇤</button></h3>
             {cards.map((it, i) => (
-              <div key={it.id} draggable onDragStart={e => e.dataTransfer.setData('text/plain', it.id)} className="group relative mb-2">
+              <div key={it.id} draggable onDragStart={e => e.dataTransfer.setData('text/plain', it.id)} onDragEnd={() => setOver(null)} className="group relative mb-2">
               <motion.button onClick={() => onOpen(it.id)}
                 initial={many ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0, transition: { delay: Math.min(i, 10) * 0.03 } }}
                 whileHover={{ y: -3, scale: 1.01 }} whileTap={{ scale: 0.98 }}
