@@ -154,7 +154,12 @@ function Hub() {
   const [board, setBoard] = useState(null)
   const [error, setError] = useState('')
   const [q, setQ] = useState('')
-  const [picked, setPicked] = useState([])  // assignees picked in the avatar filter
+  const [picked, setPicked] = useState([])  // assignees picked in the avatar filter, kept per board in this browser so a reload keeps them
+  const savedPicks = boardId => { try { return [].concat(JSON.parse(localStorage['picked:' + boardId] || '[]')) } catch { return [] } }
+  const pick = next => {
+    setPicked(next)
+    try { next.length ? (localStorage['picked:' + id] = JSON.stringify(next)) : localStorage.removeItem('picked:' + id) } catch {}
+  }
   const [me, setMe] = useState(null)  // the signed-in monday user: { id, name }
   // Me mode, as in ClickUp: only my cards, on every board, until it is switched off
   const [mine, setMine] = useState(() => { try { return localStorage.me_mode === '1' } catch { return false } })
@@ -199,7 +204,7 @@ function Hub() {
   useEffect(() => {
     if (!valid) return
     let live = true
-    setBoard(null); setError(''); setQ(''); setPicked([]); setOpenId(wanted.current); wanted.current = null
+    setBoard(null); setError(''); setQ(''); setPicked(savedPicks(id)); setOpenId(wanted.current); wanted.current = null
     // later pages are appended, so edits made while the rest loads stay; a card created meanwhile may come back in a page
     const add = p => setBoard(b => (b ? { ...b, items: [...b.items, ...p.items.filter(it => !b.items.some(x => x.id === it.id))] } : { ...p, loading: true }))
     const load = loadBoard(id, p => live && add(p))
@@ -233,8 +238,10 @@ function Hub() {
   }, [id, loaded])
 
   const myName = mine && me?.name
-  const items = useMemo(() => filterItems(board?.items || [], { team, people: picked, me: myName, q }), [board, team, picked, myName, q])
   const people = useMemo(() => assignees(filterItems(board?.items || [], { team }), me?.name), [board, team, me])
+  // a saved pick whose person has no card here any more has no avatar to clear it with, so it must not empty the board
+  const shown = useMemo(() => (loaded ? picked.filter(n => people.some(p => p.name === n)) : picked), [loaded, picked, people])
+  const items = useMemo(() => filterItems(board?.items || [], { team, people: shown, me: myName, q }), [board, team, shown, myName, q])
   const teams = useMemo(() => [...groupBy(board?.items || [], it => split(it.f['development team'])).keys()].sort(), [board])
   const folder = nav?.folders.find(f => f.id === boards.find(b => b.id === id)?.board_folder_id)
   const openItem = board?.items.find(it => it.id === openId)
@@ -415,7 +422,7 @@ function Hub() {
                     {teams.map(t => <option key={t}>{t}</option>)}
                   </select>
                 )}
-                <PeopleFilter people={people} picked={picked} onToggle={n => setPicked(picked.includes(n) ? picked.filter(x => x !== n) : [...picked, n])} />
+                <PeopleFilter people={people} picked={shown} onToggle={n => pick(picked.includes(n) ? picked.filter(x => x !== n) : [...picked, n])} />
                 {me && (
                   <button onClick={flipMine} aria-pressed={mine} title={mine ? 'Me mode is on: only cards assigned to you, or with a subtask you own. Click to show everyone’s.' : 'Me mode: show only your cards, on every board'}
                     className={`rounded-lg border px-2.5 py-1.5 font-medium ${mine ? 'border-accent bg-accent text-white' : 'border-line bg-panel text-dim hover:text-ink'}`}>Me</button>
