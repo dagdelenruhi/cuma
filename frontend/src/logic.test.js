@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { movePin, pinnedBoards, togglePin, assignees, filterItems, byAssignee, byStatus, labelOptions, nextSprintName, linkTarget, looksLikeMarkdown, sprintCopy, opsParts, listGroups, normalize, sprintDates, sprintState, stats, statusRank, STATUS_ORDER } from './logic.js'
+import { statusChoices, movePin, pinnedBoards, togglePin, assignees, filterItems, byAssignee, byStatus, labelOptions, nextSprintName, linkTarget, looksLikeMarkdown, sprintCopy, opsParts, listGroups, normalize, sprintDates, sprintState, stats, statusRank, STATUS_ORDER } from './logic.js'
 
 const item = (status, extra = {}) => ({ f: { status, assignee: '', 'sprint points': '', 'due date': '', ...extra } })
 
@@ -137,4 +137,13 @@ test('pinned boards keep the order they were dragged into and forget deleted boa
   assert.deepEqual(movePin(['a', 'b', 'c'], 'a', 'b'), ['b', 'a', 'c'])
   assert.deepEqual(movePin(['a', 'b'], 'x', 'a'), ['a', 'b'])
   assert.deepEqual(pinnedBoards(['2', 'gone', '1'], [{ id: '1' }, { id: '2' }]), [{ id: '2' }, { id: '1' }])
+})
+
+test('status choices come by column title in the order monday lists them', () => {
+  const col = (title, s) => ({ title, settings_str: JSON.stringify(s) })
+  assert.deepEqual(statusChoices([
+    col('Status', { labels: { 0: 'Working on it', 1: 'Done', 2: 'Stuck', 6: 'Open' }, labels_positions_v2: { 0: 1, 1: 2, 2: 0, 6: 5 } }),
+    col('Priority', { labels: { 3: { name: 'High' }, 0: 'Low' } }),
+    { title: 'Empty' },
+  ]), { status: ['Stuck', 'Working on it', 'Done', 'Open'], priority: ['Low', 'High'], empty: [] })
 })

@@ -4,7 +4,7 @@ import { EditorContent, useEditor } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import { Markdown } from '@tiptap/markdown'
 import { api } from './api.js'
-import { FINDING, isDone, key, labelOptions, looksLikeMarkdown, OPS, opsParts, subField, PRIORITY_COLOR, safeUrl, split, statusColor, STATUS_ORDER } from './logic.js'
+import { FINDING, isDone, key, labelOptions, looksLikeMarkdown, OPS, opsParts, subField, PRIORITY_COLOR, safeUrl, split, statusColor, STATUS_ORDER, statusChoices } from './logic.js'
 import { AddTask, Avatars, Copy, Flag, Pill, Tags } from './ui.jsx'
 
 const EXTRA = ['type', 'product module', 'release status', 'development team', 'epic', 'product manager', 'target quarter', 'company id', 'ready for qa date']
@@ -13,10 +13,10 @@ const FIBONACCI = ['1', '2', '3', '5', '8', '13', '21']  // a card already holdi
 const hours = v => v && `${v}h`
 const FIELD = 'rounded-md border border-line bg-panel px-2 py-1 outline-none focus:border-accent'
 
-function Choice({ label, value, options, onChange }) {
+function Choice({ label, value, options, onChange, className = '' }) {
   const all = !value || options.some(o => key(o) === key(value)) ? options : [value, ...options]
   return (
-    <select aria-label={label} value={all.find(o => key(o) === key(value)) || ''} onChange={e => onChange(e.target.value)} className={FIELD}>
+    <select aria-label={label} value={all.find(o => key(o) === key(value)) || ''} onChange={e => onChange(e.target.value)} className={`${FIELD} ${className}`}>
       <option value="">–</option>
       {all.map(o => <option key={o}>{o}</option>)}
     </select>
@@ -164,8 +164,24 @@ function Files({ assets }) {
   )
 }
 
+// Subtasks live on a board of their own, whose Status column has its own labels. They are read once per board.
+const choices = {}
+function useStatuses(boardId) {
+  const [list, setList] = useState([])
+  useEffect(() => {
+    if (!boardId) return
+    let live = true
+    const load = choices[boardId] ||= api('labels', { id: boardId }).then(d => statusChoices(d.boards[0]?.columns || []).status || [])
+      .catch(() => { delete choices[boardId]; return [] })  // without the labels the row still shows its status, as text
+    load.then(l => live && setList(l))
+    return () => { live = false }
+  }, [boardId])
+  return list
+}
+
 function SubRow({ sub, onEdit, onDelete }) {
   const status = subField(sub, 'status'), done = isDone(status)
+  const statuses = useStatuses(sub.board?.id)
   const rename = e => { const v = e.target.value.trim(); if (v) onEdit(sub, 'name', v); else e.target.value = sub.name }
   const desc = subField(sub, 'description'), owner = subField(sub, 'owner'), tags = subField(sub, 'tags')
   const [open, setOpen] = useState(!!desc)  // rows that carry a description start open, so the detail is not missed
@@ -174,10 +190,13 @@ function SubRow({ sub, onEdit, onDelete }) {
       <div className="flex items-center gap-2">
         <button onClick={() => setOpen(!open)} aria-expanded={open} aria-label={`Details of ${sub.name}`} title="Details"
           className={`w-3 flex-none transition-transform ${open ? 'rotate-90' : ''} ${desc ? 'text-ink' : 'text-dim'}`}>▸</button>
-        <input type="checkbox" checked={done} onChange={e => onEdit(sub, 'status', e.target.checked ? 'Done' : '')} aria-label={`Done: ${sub.name}`} className="accent-emerald-500" />
+        <input type="checkbox" checked={done} onChange={e => onEdit(sub, 'status', e.target.checked ? statuses.find(isDone) || 'Done' : '')} aria-label={`Done: ${sub.name}`} className="accent-emerald-500" />
         <input key={sub.name} defaultValue={sub.name} title={sub.name} aria-label="Name" onBlur={rename} onKeyDown={e => e.key === 'Enter' && e.target.blur()}
           className={`min-w-0 flex-1 rounded bg-transparent px-1 outline-none focus:bg-raise ${done ? 'text-dim line-through' : ''}`} />
-        {status && !done && <Pill status={status} />}
+        {statuses.length > 0
+          ? <span className="flex flex-none items-center gap-1.5"><span className="size-2 rounded-full" style={{ background: statusColor(status) }} />
+              <Choice label={`Status of ${sub.name}`} value={status} options={statuses} onChange={v => onEdit(sub, 'status', v)} className="max-w-36 py-0.5 text-xs" /></span>
+          : status && !done && <Pill status={status} />}
         <Confirm label="✕" ask="Delete?" title={`Delete ${sub.name}`} onYes={() => onDelete(sub)} />
       </div>
       {open && (
