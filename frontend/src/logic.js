@@ -87,6 +87,14 @@ export function labelOptions(board, k, known) {
   return flow.length ? flow.sort((a, b) => known.indexOf(key(a)) - known.indexOf(key(b))) : all
 }
 
+// The choices of status-type columns by lower-case title, in the order monday lists them.
+export function statusChoices(columns) {
+  return Object.fromEntries(columns.map(c => {
+    const s = JSON.parse(c.settings_str || '{}'), at = i => s.labels_positions_v2?.[i] ?? Number(i)
+    return [key(c.title), Object.keys(s.labels || {}).sort((a, b) => at(a) - at(b)).map(i => s.labels[i].name ?? s.labels[i])]
+  }))
+}
+
 // pad: also return the sprint-flow statuses nobody is in, so boards and charts keep their empty columns like ClickUp.
 export function byStatus(items, pad) {
   const groups = groupBy(items, it => key(it.f.status))

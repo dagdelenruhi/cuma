@@ -39,6 +39,8 @@ const QUERIES = {
   // shortcut: subtasks live on a separate board, so their changes do not show here; poll that board too if they must refresh.
   latest: 'query($id: [ID!]) { boards(ids: $id) { activity_logs(limit: 1) { id } } }',
   users: 'query { users(limit: 1000) { id name } }',
+  // the status-type columns of a board with their label choices; used for the board the subtasks live on
+  labels: 'query($id: [ID!]) { boards(ids: $id) { columns(types: [status]) { id title settings_str } } }',
   // the two halves of copying a card to a sprint board: the card's raw values, and the columns they must fit into
   source: 'query($id: [ID!]) { items(ids: $id) { id name board { id } column_values { id type text value column { title } } } }',
   target: 'query($id: [ID!]) { boards(ids: $id) { id name groups { id title } columns { id title type settings_str } } }',
