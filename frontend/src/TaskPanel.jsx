@@ -146,21 +146,56 @@ function Description({ text, onSave }) {
   )
 }
 
-// Files attached to a card or a comment: pictures as thumbnails, other files by name. Each opens in a new tab.
+// Files attached to a card or a comment: pictures as thumbnails that open large over the page, other files by name in a new tab.
 const IMAGE = ['.png', '.jpg', '.jpeg', '.gif', '.webp']
 function Files({ assets }) {
+  const [shown, setShown] = useState(null)
+  const box = 'block overflow-hidden rounded-lg border border-line bg-panel hover:border-accent'
   return (
-    <ul className="flex flex-wrap gap-2">
-      {assets.filter(a => safeUrl(a.public_url)).map(a => (
-        <li key={a.id}>
-          <a href={a.public_url} target="_blank" rel="noopener noreferrer" title={a.name} className="block overflow-hidden rounded-lg border border-line bg-panel hover:border-accent">
+    <>
+      <ul className="flex flex-wrap gap-2">
+        {assets.filter(a => safeUrl(a.public_url)).map(a => (
+          <li key={a.id}>
             {IMAGE.includes(key(a.file_extension))
-              ? <img src={a.public_url} alt={a.name} loading="lazy" className="h-28 max-w-56 object-cover" />
-              : <span className="block max-w-56 truncate px-2.5 py-1.5 text-xs">📎 {a.name}</span>}
-          </a>
-        </li>
-      ))}
-    </ul>
+              ? <button type="button" onClick={() => setShown(a)} title={a.name} className={`${box} cursor-zoom-in`}>
+                  <img src={a.public_url} alt={a.name} loading="lazy" className="h-28 max-w-56 object-cover" />
+                </button>
+              : <a href={a.public_url} target="_blank" rel="noopener noreferrer" title={a.name} className={box}>
+                  <span className="block max-w-56 truncate px-2.5 py-1.5 text-xs">📎 {a.name}</span>
+                </a>}
+          </li>
+        ))}
+      </ul>
+      {shown && <Viewer asset={shown} onClose={() => setShown(null)} />}
+    </>
+  )
+}
+
+// A picture over the whole page. Clicking it zooms to twice its fitted size around the clicked point; scroll to move around.
+function Viewer({ asset, onClose }) {
+  const [zoom, setZoom] = useState(null)
+  const box = useRef()
+  useEffect(() => {
+    const el = box.current, img = el?.querySelector('img')
+    if (zoom && img) el.scrollTo(img.offsetLeft + zoom.fx * img.offsetWidth - el.clientWidth / 2, img.offsetTop + zoom.fy * img.offsetHeight - el.clientHeight / 2)
+  }, [zoom])
+  const toggle = e => {
+    const r = e.currentTarget.getBoundingClientRect()
+    setZoom(zoom ? null : { width: r.width * 2, fx: (e.clientX - r.left) / r.width, fy: (e.clientY - r.top) / r.height })
+  }
+  return (
+    // Escape closes only the picture, not the task panel behind it, which listens on window
+    <dialog ref={el => { box.current = el; el && !el.open && el.showModal() }} onClose={onClose} onKeyDown={e => e.stopPropagation()}
+      onClick={e => e.target === e.currentTarget && onClose()} aria-label={asset.name}
+      className="m-0 flex h-screen max-h-none w-screen max-w-none overflow-auto bg-black/85 p-6 outline-none">
+      <button type="button" onClick={onClose} aria-label="Close" title="Close (Esc)"
+        className="fixed right-4 top-4 z-10 grid size-10 place-items-center rounded-full bg-panel/90 text-xl text-ink shadow-lg hover:bg-raise">✕</button>
+      <figure className="m-auto">
+        <img src={asset.public_url} alt={asset.name} onClick={toggle} style={zoom ? { width: zoom.width, maxWidth: 'none', maxHeight: 'none' } : undefined}
+          className={`max-h-[88vh] max-w-[92vw] rounded-lg object-contain shadow-2xl ${zoom ? 'cursor-zoom-out' : 'cursor-zoom-in'}`} />
+        <figcaption className="mt-2 text-center text-xs text-dim">{asset.name} · <a href={asset.public_url} target="_blank" rel="noopener noreferrer" className="underline hover:text-ink">open in new tab</a></figcaption>
+      </figure>
+    </dialog>
   )
 }
 
