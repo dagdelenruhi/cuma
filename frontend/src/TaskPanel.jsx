@@ -151,13 +151,14 @@ const IMAGE = ['.png', '.jpg', '.jpeg', '.gif', '.webp']
 function Files({ assets }) {
   const [shown, setShown] = useState(null)
   const box = 'block overflow-hidden rounded-lg border border-line bg-panel hover:border-accent'
+  const images = assets.filter(a => safeUrl(a.public_url) && IMAGE.includes(key(a.file_extension)))
   return (
     <>
       <ul className="flex flex-wrap gap-2">
         {assets.filter(a => safeUrl(a.public_url)).map(a => (
           <li key={a.id}>
             {IMAGE.includes(key(a.file_extension))
-              ? <button type="button" onClick={() => setShown(a)} title={a.name} className={`${box} cursor-zoom-in`}>
+              ? <button type="button" onClick={() => setShown(images.indexOf(a))} title={a.name} className={`${box} cursor-zoom-in`}>
                   <img src={a.public_url} alt={a.name} loading="lazy" className="h-28 max-w-56 object-cover" />
                 </button>
               : <a href={a.public_url} target="_blank" rel="noopener noreferrer" title={a.name} className={box}>
@@ -166,14 +167,22 @@ function Files({ assets }) {
           </li>
         ))}
       </ul>
-      {shown && <Viewer asset={shown} onClose={() => setShown(null)} />}
+      {shown !== null && <Viewer images={images} at={shown} onMove={setShown} onClose={() => setShown(null)} />}
     </>
   )
 }
 
 // A picture over the whole page. Clicking it zooms to twice its fitted size around the clicked point; scroll to move around.
-function Viewer({ asset, onClose }) {
+// With several pictures, the side arrows or the arrow keys step through them, wrapping at the ends.
+function Viewer({ images, at, onMove, onClose }) {
   const [zoom, setZoom] = useState(null)
+  const asset = images[at], many = images.length > 1
+  const go = step => { setZoom(null); onMove((at + step + images.length) % images.length) }
+  const onKey = e => {
+    e.stopPropagation()
+    if (many && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) { e.preventDefault(); go(e.key === 'ArrowLeft' ? -1 : 1) }
+  }
+  const arrow = 'fixed top-1/2 z-10 grid size-12 -translate-y-1/2 place-items-center rounded-full bg-panel/90 text-2xl text-ink shadow-lg hover:bg-raise'
   const box = useRef()
   useEffect(() => {
     const el = box.current, img = el?.querySelector('img')
@@ -185,15 +194,19 @@ function Viewer({ asset, onClose }) {
   }
   return (
     // Escape closes only the picture, not the task panel behind it, which listens on window
-    <dialog ref={el => { box.current = el; el && !el.open && el.showModal() }} onClose={onClose} onKeyDown={e => e.stopPropagation()}
+    <dialog ref={el => { box.current = el; el && !el.open && el.showModal() }} onClose={onClose} onKeyDown={onKey}
       onClick={e => e.target === e.currentTarget && onClose()} aria-label={asset.name}
       className="m-0 flex h-screen max-h-none w-screen max-w-none overflow-auto bg-black/85 p-6 outline-none">
       <button type="button" onClick={onClose} aria-label="Close" title="Close (Esc)"
         className="fixed right-4 top-4 z-10 grid size-10 place-items-center rounded-full bg-panel/90 text-xl text-ink shadow-lg hover:bg-raise">✕</button>
+      {many && <>
+        <button type="button" onClick={() => go(-1)} aria-label="Previous picture" title="Previous (←)" className={`${arrow} left-4`}>‹</button>
+        <button type="button" onClick={() => go(1)} aria-label="Next picture" title="Next (→)" className={`${arrow} right-4`}>›</button>
+      </>}
       <figure className="m-auto">
         <img src={asset.public_url} alt={asset.name} onClick={toggle} style={zoom ? { width: zoom.width, maxWidth: 'none', maxHeight: 'none' } : undefined}
           className={`max-h-[88vh] max-w-[92vw] rounded-lg object-contain shadow-2xl ${zoom ? 'cursor-zoom-out' : 'cursor-zoom-in'}`} />
-        <figcaption className="mt-2 text-center text-xs text-dim">{asset.name} · <a href={asset.public_url} target="_blank" rel="noopener noreferrer" className="underline hover:text-ink">open in new tab</a></figcaption>
+        <figcaption className="mt-2 text-center text-xs text-dim">{many && `${at + 1} / ${images.length} · `}{asset.name} · <a href={asset.public_url} target="_blank" rel="noopener noreferrer" className="underline hover:text-ink">open in new tab</a></figcaption>
       </figure>
     </dialog>
   )
