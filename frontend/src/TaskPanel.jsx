@@ -4,7 +4,7 @@ import { EditorContent, useEditor } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import { Markdown } from '@tiptap/markdown'
 import { api } from './api.js'
-import { FINDING, isDone, key, labelOptions, looksLikeMarkdown, OPS, opsParts, subField, PRIORITY_COLOR, safeUrl, split, statusColor, STATUS_ORDER, statusChoices } from './logic.js'
+import { cardLink, cardPrompt, FINDING, isDone, key, labelOptions, looksLikeMarkdown, OPS, opsParts, subField, PRIORITY_COLOR, safeUrl, split, statusColor, STATUS_ORDER, statusChoices } from './logic.js'
 import { AddTask, Avatars, Copy, Flag, Pill, Tags } from './ui.jsx'
 
 const EXTRA = ['type', 'product module', 'release status', 'development team', 'epic', 'product manager', 'target quarter', 'company id', 'ready for qa date']
@@ -63,29 +63,46 @@ function People({ value, onPick }) {
   )
 }
 
-// On a backlog board (one with a Sprint column): shows the card's sprint and adds the card to a sprint board.
-function SprintPicker({ item, sprints, onPlan, onGo }) {
+// On Sprint-Ready (a board with a Sprints column): shows the card's sprint and moves the card to another one.
+function SprintPicker({ item, sprints, onPlan }) {
   const [pick, setPick] = useState('')
-  const [state, setState] = useState('')  // 'busy', or { board, id } of the copy just made
-  const current = sprints.find(b => b.name === item.f.sprint)
+  const [busy, setBusy] = useState(false)
   const add = async () => {
-    const target = sprints.find(b => b.id === pick)
-    setState('busy')
-    const id = await onPlan(item, target)
-    setState(id ? { board: target.id, id } : ''); setPick('')
+    setBusy(true)
+    if (await onPlan(item, sprints.find(s => s.id === pick))) setPick('')
+    setBusy(false)
   }
   return (
     <span className="flex flex-wrap items-center gap-2">
-      {item.f.sprint && (current
-        ? <button onClick={() => onGo(current.id)} title="Open this sprint" className="underline decoration-dim underline-offset-2 hover:text-accent2">{item.f.sprint}</button>
-        : <span>{item.f.sprint}</span>)}
-      <select aria-label="Add to sprint" value={pick} onChange={e => setPick(e.target.value)} className={FIELD}>
-        <option value="">Add to sprint…</option>
-        {sprints.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+      {item.f.sprints && <span>{item.f.sprints}</span>}
+      <select aria-label="Move to sprint" value={pick} onChange={e => setPick(e.target.value)} className={FIELD}>
+        <option value="">{item.f.sprints ? 'Move to sprint…' : 'Add to sprint…'}</option>
+        {sprints.filter(s => s.name !== item.f.sprints).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
       </select>
-      {pick && <button onClick={add} disabled={state === 'busy'} className="rounded-md bg-accent px-2.5 py-1 font-medium text-white disabled:opacity-40">{state === 'busy' ? 'Adding…' : 'Add'}</button>}
-      {state?.id && <button onClick={() => onGo(state.board, state.id)} className="text-accent2 hover:underline">Added. Open the sprint card</button>}
+      {pick && <button onClick={add} disabled={busy} className="rounded-md bg-accent px-2.5 py-1 font-medium text-white disabled:opacity-40">{busy ? 'Saving…' : 'Save'}</button>}
     </span>
+  )
+}
+
+// Copies the card as an ID, a link or a prompt for Claude.
+function CopyMenu({ item, board }) {
+  const [done, setDone] = useState('')
+  const link = cardLink(location.origin + location.pathname, item.id)
+  const choices = [['Card ID', item.id], ['monday link', item.url], ['Cuma link', link], ['Prompt for Claude', cardPrompt(item, board.name, link)]]
+  const copy = async (label, text, e) => {
+    e.currentTarget.closest('details').open = false
+    try { await navigator.clipboard.writeText(text); setDone(`${label} copied`) } catch { setDone('Copy failed') }
+    setTimeout(() => setDone(''), 1800)
+  }
+  return (
+    <details className="relative">
+      <summary className="cursor-pointer list-none rounded px-1.5 py-0.5 text-xs text-dim hover:text-ink">{done || 'Copy'}</summary>
+      <div className="absolute right-0 z-10 mt-1 w-44 rounded-lg border border-line bg-raise p-1 shadow-2xl">
+        {choices.filter(c => c[1]).map(([label, text]) => (
+          <button key={label} onClick={e => copy(label, text, e)} className="block w-full rounded px-2 py-1.5 text-left hover:bg-panel">{label}</button>
+        ))}
+      </div>
+    </details>
   )
 }
 
@@ -274,7 +291,7 @@ function SubList({ title, big, subs, label, item, tag, sub }) {
   )
 }
 
-export function TaskPanel({ board, item, onChange, onRemove, sub, sprints, onPlan, onGo, onOpenLinked, onClose }) {
+export function TaskPanel({ board, item, onChange, onRemove, sub, sprints, onPlan, onOpenLinked, onClose }) {
   const [updates, setUpdates] = useState(null)
   const [files, setFiles] = useState([])  // what is attached to the card itself; a comment's files come with the comment
   const [error, setError] = useState('')
@@ -351,7 +368,7 @@ export function TaskPanel({ board, item, onChange, onRemove, sub, sprints, onPla
             <Row label="Tags" wide>{board.ids.tags
               ? typed('tags', 'Tags', { placeholder: 'Comma separated, e.g. backend, api', className: `${FIELD} w-full` })
               : f.tags && <span className="flex flex-wrap gap-1"><Tags text={f.tags} /></span>}</Row>
-            {board.ids.sprint && <Row label="Sprint" wide><SprintPicker item={item} sprints={sprints} onPlan={onPlan} onGo={onGo} /></Row>}
+            {board.ids.sprints && <Row label="Sprint" wide><SprintPicker item={item} sprints={sprints} onPlan={onPlan} /></Row>}
             {Object.entries(item.links || {}).map(([k, ids]) => (
               <Row key={k} label={board.titles[k] || k} wide>
                 <button onClick={() => onOpenLinked(ids[0])} title="Open the linked card" className="text-left underline decoration-dim underline-offset-2 hover:text-accent2">{f[k] || 'Open'}</button>
@@ -388,6 +405,7 @@ export function TaskPanel({ board, item, onChange, onRemove, sub, sprints, onPla
         </article>
         <aside className="w-[400px] flex-none overflow-auto border-l border-line bg-panel px-4 pb-4 pt-7 max-md:w-auto max-md:border-l-0 max-md:border-t">
           <div className="flex items-center justify-end gap-1">
+            <CopyMenu item={item} board={board} />
             <Confirm label="Archive" ask="Archive card?" title="Archive this card" onYes={() => onRemove(item, 'archive')} />
             <Confirm label="Delete" ask="Delete card?" title="Delete this card" onYes={() => onRemove(item, 'delete')} />
             <button autoFocus onClick={onClose} aria-label="Close" className="rounded-md px-2 py-1 text-base hover:bg-raise">✕</button>

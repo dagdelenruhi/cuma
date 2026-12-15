@@ -30,18 +30,10 @@ export function groupBy(list, fn) {
   return map
 }
 
-// shortcut: sprint names carry day/month only, so the current year is assumed; read real dates once monday stores them.
+// Old sprint boards carry their dates in the name. shortcut: day/month only, so the current year is assumed.
 export function sprintDates(name, year) {
   const m = name.match(/\((\d+)\/(\d+)\s*-\s*(\d+)\/(\d+)\)/)
   return m && { start: new Date(year, m[2] - 1, m[1]), end: new Date(year, m[4] - 1, m[3], 23, 59, 59) }
-}
-// The sprint after `name`: next number, starting the day after it ends and lasting as long. Null if the name has no dates.
-export function nextSprintName(name, year) {
-  const d = sprintDates(name, year), n = name.match(/(\d+)\s*\(/)
-  if (!d || !n) return null
-  const day = 864e5, start = new Date(+d.end + 1000), end = new Date(+start + Math.round((d.end - d.start) / day - 1) * day)
-  const dm = x => `${String(x.getDate()).padStart(2, '0')}/${String(x.getMonth() + 1).padStart(2, '0')}`
-  return `${name.slice(0, n.index)}${+n[1] + 1} (${dm(start)} - ${dm(end)})`
 }
 export const sprintState = (d, now) => (now < d.start ? 'Not started' : now > d.end ? 'Done' : 'In progress')
 
@@ -164,32 +156,37 @@ export function linkTarget(text) {
 // Pasted text that came with formatting is only re-read as markdown when it carries markdown marks (editors like VS Code copy both).
 export const looksLikeMarkdown = text => /^\s{0,3}(#{1,6} |[-*+] |\d+[.)] |> |```)|\*\*\S|\[[^\]]+\]\([^)]+\)/m.test(text)
 
-// Planning a Sprint-Ready card into a sprint makes a copy on the sprint board that points back to it, as the migrated boards do.
-// source: the card with raw column values; target: the sprint board's groups and columns. Columns are paired by title and type.
-// Labels are matched without regard to case and left out when the sprint board lacks them, so no stray labels get created there.
-// shortcut: files, docs and subtasks are not copied; copy them too if sprint cards must carry them.
-const COPIED = ['people', 'date', 'long_text', 'text', 'numbers', 'link']
-export function sprintCopy(source, target) {
-  const values = {}
-  for (const t of target.columns) {
-    const settings = JSON.parse(t.settings_str || '{}')
-    const pick = name => Object.values(settings.labels || {}).map(l => l.name ?? l).find(l => key(l) === key(name))
-    const s = source.column_values.find(c => norm(c.column.title) === norm(t.title) && c.type === t.type)
-    if (t.type === 'board_relation') {
-      if ((settings.boardIds || []).map(String).includes(source.board.id)) values[t.id] = { item_ids: [Number(source.id)] }
-    } else if (!s) continue
-    else if (t.type === 'status') {
-      const label = pick(s.text || '') || (norm(t.title) === 'status' && pick('sprint-planned'))
-      if (label) values[t.id] = { label }
-    } else if (t.type === 'dropdown') {
-      const labels = [...new Set(split(s.text).map(pick).filter(Boolean))]
-      if (labels.length) values[t.id] = { labels }
-    } else if (COPIED.includes(t.type) && s.value) {
-      const v = JSON.parse(s.value)
-      if (v && typeof v === 'object') delete v.changed_at
-      values[t.id] = v
-    }
-  }
-  const group = (target.groups.find(g => g.title === target.name) || target.groups.find(g => !/^archived/i.test(g.title)))?.id
-  return { group, values, linked: Object.values(values).some(v => v?.item_ids) }
+// Sprints are items on the Sprints board; a team's sprint is a filtered view of Sprint-Ready whose filter names one of those items.
+// views: Sprint-Ready's views with their filter; items: the Sprints board's items. Newest sprint first.
+export const sprintItems = items => items.map(it => {
+  const day = t => it.column_values.find(c => key(c.column.title) === t)?.text
+  const start = day('start date'), end = day('end date')
+  return { id: it.id, name: it.name, dates: start && end ? { start: localDate(start), end: new Date(end.slice(0, 10) + 'T23:59:59') } : null }
+}).sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true }))
+export function sprintViews(boardId, views, items) {
+  const sprints = sprintItems(items)
+  return views.flatMap(v => {
+    const ids = (v.filter?.groups || []).flatMap(g => g.rules).flatMap(r => r.compare_value || []).map(String)
+    const sprint = sprints.find(s => ids.includes(s.id))
+    return sprint ? [{ id: `${boardId}.${v.id}`, board: boardId, name: v.name, sprint, dates: sprint.dates, q: viewQuery(v.filter) }] : []
+  }).sort((a, b) => b.sprint.name.localeCompare(a.sprint.name, undefined, { numeric: true }))
+}
+// A view's filter as items_page query_params: the API wants the same tree with lower-case operators.
+export const viewQuery = f => ({
+  operator: key(f.operator),
+  groups: f.groups.map(g => ({ operator: key(g.operator), rules: g.rules.map(r => ({ column_id: r.column_id, compare_value: r.compare_value, operator: key(r.operator) })) })),
+})
+
+// A Cuma link that opens one card wherever it lives: #/card/<item id>.
+export const cardLink = (base, id) => `${base}#/card/${id}`
+
+// The card as a prompt to paste into Claude: what it is, where it lives, and its open subtasks.
+export function cardPrompt(item, boardName, link) {
+  const f = item.f, line = (label, v) => (v ? `${label}: ${v}\n` : '')
+  const open = item.subitems.filter(s => !isDone(subField(s, 'status'))).map(s => `- ${s.name}`).join('\n')
+  return `Help me with this card from our monday.com PRODUCT HUB workspace.\n\n` +
+    `# ${item.name}\n` + line('Card ID', item.id) + line('Board', boardName) + line('Status', f.status) + line('Priority', f.priority) +
+    line('Assignee', f.assignee) + line('Team', f['development team']) + line('Sprint points', f['sprint points']) +
+    line('monday', item.url) + line('Cuma', link) +
+    (f.description ? `\n## Description\n${f.description}\n` : '') + (open ? `\n## Open subtasks\n${open}\n` : '')
 }

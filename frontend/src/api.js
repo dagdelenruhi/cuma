@@ -3,6 +3,8 @@ import { normalize } from './logic.js'
 // There is no server: the browser talks to monday directly with the user's own API key, kept in this browser only.
 const URL = import.meta.env.VITE_MONDAY_URL || 'https://api.monday.com/v2'  // overridable in dev, to work against a mock
 const WORKSPACE_ID = '8162750'  // monday "PRODUCT HUB" workspace
+export const SPRINT_READY = '5107384953'  // its filtered views are the teams' sprints
+const SPRINTS = '5108268918'  // one item per sprint, with its start and end dates
 
 const ITEM = `
 fragment I on Item {
@@ -17,8 +19,9 @@ const QUERIES = {
     folders(workspace_ids: $ws, limit: 100) { id name }
     boards(workspace_ids: $ws, limit: 200, state: active) { id name type board_folder_id items_count }
   }`,
-  board: `query($id: [ID!]) {
-    boards(ids: $id) { id name columns { id title type settings_str } items_page(limit: 200) { cursor items { ...I } } }
+  // q: a view's filter, so monday sends only that view's cards
+  board: `query($id: [ID!], $q: ItemsQuery) {
+    boards(ids: $id) { id name columns { id title type settings_str } items_page(limit: 200, query_params: $q) { cursor items { ...I } } }
   }` + ITEM,
   page: 'query($cursor: String!) { next_items_page(cursor: $cursor, limit: 200) { cursor items { ...I } } }' + ITEM,
   // public_url is a link to monday's file store that needs no sign-in and stops working after about an hour, so it is read when a card opens
@@ -41,9 +44,15 @@ const QUERIES = {
   users: 'query { users(limit: 1000) { id name } }',
   // the status-type columns of a board with their label choices; used for the board the subtasks live on
   labels: 'query($id: [ID!]) { boards(ids: $id) { columns(types: [status]) { id title settings_str } } }',
-  // the two halves of copying a card to a sprint board: the card's raw values, and the columns they must fit into
-  source: 'query($id: [ID!]) { items(ids: $id) { id name board { id } column_values { id type text value column { title } } } }',
-  target: 'query($id: [ID!]) { boards(ids: $id) { id name groups { id title } columns { id title type settings_str } } }',
+  // shortcut: reads the first 500 sprints; page through them if the Sprints board ever holds more.
+  sprints: `query($views: [ID!], $sprints: [ID!]) {
+    views: boards(ids: $views) { views { id name filter } }
+    sprints: boards(ids: $sprints) { items_page(limit: 500) { items { id name column_values(types: [date]) { text column { title } } } } }
+  }`,
+  // puts a card in a sprint: the connect-boards column takes JSON, which change_simple_column_value does not
+  link: `mutation($board: ID!, $item: ID!, $col: String!, $val: JSON!) {
+    change_column_value(board_id: $board, item_id: $item, column_id: $col, value: $val) { id }
+  }`,
   set: `mutation($board: ID!, $item: ID!, $col: String!, $val: String, $create: Boolean) {
     change_simple_column_value(board_id: $board, item_id: $item, column_id: $col, value: $val, create_labels_if_missing: $create) { id }
   }`,
@@ -52,10 +61,6 @@ const QUERIES = {
   }`,
   subtask: `mutation($item: ID!, $name: String!, $values: JSON) {
     create_subitem(parent_item_id: $item, item_name: $name, column_values: $values) { id name board { id } column_values { id text column { title } } }
-  }`,
-  // a new sprint is a copy of the latest sprint board's columns and groups, without its cards
-  duplicate: `mutation($board: ID!, $name: String!, $ws: ID, $folder: ID) {
-    duplicate_board(board_id: $board, duplicate_type: duplicate_board_with_structure, board_name: $name, workspace_id: $ws, folder_id: $folder) { board { id } }
   }`,
   delete: 'mutation($item: ID!) { delete_item(item_id: $item) { id } }',  // monday keeps deleted items in its recycle bin
   archive: 'mutation($item: ID!) { archive_item(item_id: $item) { id } }',  // can be restored from the board's archive in monday
@@ -75,7 +80,7 @@ const escapeHtml = s => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`)
 
 export async function api(name, vars = {}, key = savedKey()) {
   if (name === 'nav') vars = { ws: [WORKSPACE_ID] }
-  if (name === 'duplicate') vars = { ...vars, ws: WORKSPACE_ID }
+  if (name === 'sprints') vars = { views: [SPRINT_READY], sprints: [SPRINTS] }
   if (name === 'search') vars = { ids: vars.ids, q: [vars.q] }
   if (name === 'comment') vars = { ...vars, body: escapeHtml(vars.body).replace(/\n/g, '<br>') }  // monday renders update bodies as HTML
   let res
@@ -96,23 +101,33 @@ export async function api(name, vars = {}, key = savedKey()) {
 
 const cache = {}
 export const forget = id => { delete cache[id] }  // the board changed behind our back; load it again next time
-// keep edits when the board is reopened; a board still loading is cached by loadBoard once its last page is in
-export const remember = board => (board.loading || (cache[board.id] = Promise.resolve(board)), board)
+// keep edits when the board is reopened; a board still loading is cached by loadBoard once its last page is in.
+// A board and its views share cards, so the other copies are dropped and load again with the edit.
+export const remember = board => {
+  if (board.loading) return board
+  const id = board.key || board.id
+  for (const k in cache) if (k !== id && k.split('.')[0] === board.id) delete cache[k]
+  cache[id] = Promise.resolve(board)
+  return board
+}
 
 // shortcut: loads every item of a board into the browser; move filtering to monday if boards like Sprint-Ready feel slow.
 // onPage gets each page as soon as it arrives, so big boards show their first cards without waiting for the last.
-export function loadBoard(id, onPage) {
+// view: a sprint view from sprintViews, whose cards alone are loaded; id is then "<board id>.<view id>".
+export function loadBoard(id, onPage, view) {
+  const shape = items => (view ? { ...normalize(board, items), key: id, name: view.name, dates: view.dates } : normalize(board, items))
+  let board
   return (cache[id] ||= (async () => {
-    const board = (await api('board', { id })).boards[0]
+    board = (await api('board', { id: id.split('.')[0], q: view?.q })).boards[0]
     if (!board) throw new Error('Board not found')
     let { cursor, items } = board.items_page
-    onPage?.(normalize(board, items))
+    onPage?.(shape(items))
     while (cursor) {
       const page = (await api('page', { cursor })).next_items_page
       items = items.concat(page.items)
       cursor = page.cursor
-      onPage?.(normalize(board, page.items))
+      onPage?.(shape(page.items))
     }
-    return normalize(board, items)
+    return shape(items)
   })().catch(e => { delete cache[id]; throw e }))
 }

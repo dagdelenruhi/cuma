@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { api, forget, loadBoard, remember, saveKey, savedKey } from './api.js'
-import { assignees, filterItems, groupBy, key, movePin, nextSprintName, pinnedBoards, split, sprintCopy, sprintDates, sprintState, stats, togglePin } from './logic.js'
+import { api, forget, loadBoard, remember, saveKey, savedKey, SPRINT_READY } from './api.js'
+import { assignees, filterItems, groupBy, key, movePin, pinnedBoards, split, sprintDates, sprintItems, sprintState, sprintViews, stats, togglePin } from './logic.js'
 import { BoardView, ListView, ReportView } from './views.jsx'
 import { PeopleFilter } from './ui.jsx'
 import { TaskPanel } from './TaskPanel.jsx'
@@ -22,29 +22,17 @@ function useHash() {
   return hash
 }
 
-function Folder({ name, boards, current, onNew, suggest, pins, onPin, to }) {
-  const [open, setOpen] = useState(name === 'Sprints' || boards.some(b => b.id === current))
-  const [draft, setDraft] = useState(null)  // the new sprint's name while it is being typed; 'busy' while monday copies the board
-  const submit = async e => {
-    e.preventDefault()
-    const name = draft.trim()
-    setDraft('busy')
-    setDraft(await onNew(name) ? null : name)  // keep the name to retry if monday refused
-  }
+// views: the sprint views of each board, listed under it
+function Folder({ name, boards, views, current, pins, onPin, to }) {
+  const [open, setOpen] = useState(name === 'Sprints' || boards.some(b => b.id === current.split('.')[0]))
   return (
     <div>
       <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-dim hover:text-ink">
         <motion.span animate={{ rotate: open ? 90 : 0 }}>▸</motion.span>{name}
       </button>
-      {open && boards.map(b => <BoardLink key={b.id} board={b} current={current} indent pinned={pins.includes(b.id)} onPin={onPin} to={to} />)}
-      {open && onNew && (draft === null
-        ? <button onClick={() => setDraft(suggest || '')} className="w-full rounded-md py-1.5 pl-6 pr-2 text-left text-dim hover:bg-raise/60 hover:text-ink">+ New sprint</button>
-        : <form onSubmit={submit} className="py-1 pl-6 pr-2">
-            <input autoFocus required disabled={draft === 'busy'} value={draft === 'busy' ? 'Creating…' : draft} aria-label="New sprint name"
-              onChange={e => setDraft(e.target.value)} onKeyDown={e => e.key === 'Escape' && setDraft(null)} onBlur={() => !draft.trim() && setDraft(null)}
-              title="Sprint N (dd/mm - dd/mm). Enter creates it with the columns of the latest sprint, Esc cancels."
-              className="w-full rounded-md border border-line bg-bg px-2 py-1 outline-none focus:border-accent" />
-          </form>)}
+      {open && boards.map(b => [b, ...views.filter(v => v.board === b.id)].map(x => (
+        <BoardLink key={x.id} board={x} current={current} indent={x === b ? 1 : 2} pinned={pins.includes(x.id)} onPin={onPin} to={to} />
+      )))}
     </div>
   )
 }
@@ -60,7 +48,7 @@ function BoardLink({ board, current, indent, pinned, onPin, drag, to }) {
   return (
     <div className="group relative" {...drag}>
       <a href={to(board.id)} draggable={false} aria-current={active ? 'page' : undefined}
-        className={`relative flex justify-between gap-2 rounded-md py-1.5 pr-2 ${indent ? 'pl-6' : 'pl-2'} ${active ? 'text-ink' : 'text-ink/85 hover:bg-raise/60'}`}>
+        className={`relative flex justify-between gap-2 rounded-md py-1.5 pr-2 ${['pl-2', 'pl-6', 'pl-10'][indent || 0]} ${active ? 'text-ink' : 'text-ink/85 hover:bg-raise/60'}`}>
         {active && <Mark {...(!drag && { layoutId: 'side-active' })} className="absolute inset-0 rounded-md bg-linear-to-r from-accent/30 to-accent2/10 ring-1 ring-accent/40" />}
         <span className="relative truncate">{board.name}</span>
         <span className="relative text-xs text-dim group-focus-within:invisible group-hover:invisible">{board.items_count}</span>
@@ -76,7 +64,7 @@ function BoardLink({ board, current, indent, pinned, onPin, drag, to }) {
 const pokerLink = (board, items, room) => `${POKER}/#${new URLSearchParams({ plan: board.id, items: items.map(it => it.id).join(','), room, key: savedKey() })}`
 
 function Header({ board, folder, today, items, team }) {
-  const now = new Date(), dates = sprintDates(board.name, now.getFullYear()), s = stats(board.items, today)
+  const now = new Date(), dates = board.dates || sprintDates(board.name, now.getFullYear()), s = stats(board.items, today)
   const done = s.total ? Math.round(s.completed / s.total * 100) : 0
   const elapsed = dates ? Math.min(100, Math.max(0, (now - dates.start) / (dates.end - dates.start) * 100)) : 0
   const chip = 'rounded-md border border-line bg-panel/70 px-2 py-0.5 text-xs text-dim'
@@ -187,19 +175,36 @@ function Hub() {
   const today = useMemo(() => new Date(new Date().toDateString()), [])
 
   useEffect(() => { api('nav').then(setNav).catch(e => setError(e.message)) }, [])
+  // The teams' sprints: filtered views of Sprint-Ready, each naming an item of the Sprints board. Without them only boards show.
+  const [sprintData, setSprintData] = useState(null)
+  useEffect(() => { api('sprints').then(setSprintData).catch(e => { setSprintData({}); setNotice(`Sprints not loaded: ${e.message}`) }) }, [])
+  const views = useMemo(() => sprintViews(SPRINT_READY, sprintData?.views?.[0]?.views || [], sprintData?.sprints?.[0]?.items_page.items || []), [sprintData])
+  const sprints = useMemo(() => sprintItems(sprintData?.sprints?.[0]?.items_page.items || []), [sprintData])  // newest first
   useEffect(() => { api('me').then(d => setMe(d.me)).catch(() => {}) }, [])  // without it the page works, minus Me mode
 
   const boards = useMemo(() => (nav ? nav.boards.filter(b => b.type === 'board')
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })) : []), [nav])
-  const valid = boards.some(b => b.id === id)
+  const entry = views.find(v => v.id === id)  // the sprint view open, if one is
+  const boardId = entry?.board || id
+  const valid = boards.some(b => b.id === id) || !!entry
 
-  useEffect(() => {  // no board in the URL yet: open the sprint that is running now
-    if (!nav || valid) return
-    const now = new Date(), sprints = boards.filter(b => sprintDates(b.name, now.getFullYear()))
-    const first = sprints.find(b => sprintState(sprintDates(b.name, now.getFullYear()), now) === 'In progress') || sprints[0] || boards[0]
+  useEffect(() => {  // a #/card/<id> link: find the card's board, then open the card there
+    if (id !== 'card' || !nav) return
+    api('find', { id: view }).then(d => {
+      const found = d.items[0], card = found?.parent_item || found
+      if (card && boards.some(b => b.id === card.board.id)) { wanted.current = card.id; location.replace(`#/${card.board.id}/list`) }
+      else { setError('That card is on a board outside PRODUCT HUB, or no longer exists.') }
+    }).catch(e => setError(e.message))
+  }, [id, view, nav, boards])
+
+  useEffect(() => {  // no board in the URL yet: open a sprint that is running now
+    if (!nav || !sprintData || valid || id === 'card') return
+    const now = new Date(), running = x => x.dates && sprintState(x.dates, now) === 'In progress'
+    const old = boards.map(b => ({ ...b, dates: sprintDates(b.name, now.getFullYear()) })).filter(b => b.dates)
+    const first = views.find(running) || old.find(running) || views[0] || old[0] || boards[0]
     if (first) location.replace(home(first.id))
     else setError('No boards found in the workspace.')
-  }, [nav, valid, boards])
+  }, [nav, sprintData, valid, boards])
 
   useEffect(() => {
     if (!valid) return
@@ -207,7 +212,7 @@ function Hub() {
     setBoard(null); setError(''); setQ(''); setPicked(savedPicks(id)); setOpenId(wanted.current); wanted.current = null
     // later pages are appended, so edits made while the rest loads stay; a card created meanwhile may come back in a page
     const add = p => setBoard(b => (b ? { ...b, items: [...b.items, ...p.items.filter(it => !b.items.some(x => x.id === it.id))] } : { ...p, loading: true }))
-    const load = loadBoard(id, p => live && add(p))
+    const load = loadBoard(id, p => live && add(p), entry)
     let done = false
     load.then(full => { done = true; live && setBoard(b => remember(b ? { ...b, group: full.group, loading: false } : full)) }).catch(e => live && setError(e.message))
     return () => { live = false; if (!done) load.then(() => forget(id), () => {}) }  // left mid-load: edits made meanwhile are not in the cached copy, so reload next time
@@ -223,10 +228,10 @@ function Hub() {
       if (busy || document.hidden) return
       busy = true
       try {
-        const log = (await api('latest', { id })).boards[0]?.activity_logs[0]?.id
+        const log = (await api('latest', { id: boardId })).boards[0]?.activity_logs[0]?.id
         if (last !== undefined && log !== last) {
           forget(id)
-          const fresh = await loadBoard(id)
+          const fresh = await loadBoard(id, undefined, entry)
           if (live) setBoard(fresh)
         }
         last = log
@@ -243,7 +248,7 @@ function Hub() {
   const shown = useMemo(() => (loaded ? picked.filter(n => people.some(p => p.name === n)) : picked), [loaded, picked, people])
   const items = useMemo(() => filterItems(board?.items || [], { team, people: shown, me: myName, q }), [board, team, shown, myName, q])
   const teams = useMemo(() => [...groupBy(board?.items || [], it => split(it.f['development team'])).keys()].sort(), [board])
-  const folder = nav?.folders.find(f => f.id === boards.find(b => b.id === id)?.board_folder_id)
+  const folder = nav?.folders.find(f => f.id === boards.find(b => b.id === boardId)?.board_folder_id)
   const openItem = board?.items.find(it => it.id === openId)
 
   // Writes show at once and are undone with a message if monday refuses them.
@@ -280,21 +285,12 @@ function Hub() {
     try { await api(how, { item: item.id }) }
     catch (e) { setBoard(b => remember({ ...b, items: [...b.items, item] })); setNotice(`Not ${how}d: ${e.message}`) }
   }
-  // Plans a Sprint-Ready card into a sprint: a linked copy on the sprint board, and the sprint's name on the card. Returns the copy's id.
-  const plan = async (item, target) => {
-    let made
-    try {
-      const [src, meta] = await Promise.all([api('source', { id: item.id }), api('target', { id: target.id })])
-      const copy = sprintCopy(src.items[0], meta.boards[0])
-      made = (await api('create', { board: target.id, group: copy.group, name: item.name, values: JSON.stringify(copy.values) })).create_item
-      forget(target.id)
-      if (!copy.linked) setNotice(`Added to ${target.name}, but that board has no column connected to this board, so the two cards are not linked.`)
-    } catch (e) { setNotice(`Not added to the sprint: ${e.message}`); return }
-    const prev = item.f.sprint
-    apply(item.id, { sprint: target.name })
-    try { await api('set', { board: board.id, item: item.id, col: board.ids.sprint, val: target.name, create: true }) }  // a new sprint has no label yet
-    catch (e) { apply(item.id, { sprint: prev }); setNotice(`Added to ${target.name}, but the Sprint field of this card was not updated: ${e.message}`) }
-    return made.id
+  // Puts a Sprint-Ready card in a sprint: its Sprints column then points to that sprint's item. Returns true once saved.
+  const plan = async (item, sprint) => {
+    const prev = { sprints: item.f.sprints }
+    apply(item.id, { sprints: sprint.name })
+    try { await api('link', { board: board.id, item: item.id, col: board.ids.sprints, val: JSON.stringify({ item_ids: [Number(sprint.id)] }) }); return true }
+    catch (e) { apply(item.id, prev); setNotice(`Not added to the sprint: ${e.message}`) }
   }
   // Opens the card a connect-boards column points to, whichever board it is on.
   const openLinked = async itemId => {
@@ -333,18 +329,6 @@ function Hub() {
     },
   }
 
-  const year = new Date().getFullYear()
-  const sprints = useMemo(() => boards.filter(b => sprintDates(b.name, year)).reverse(), [boards])  // newest first
-  // A new sprint copies the latest sprint board's columns and groups (no cards) into the same folder.
-  const newSprint = async name => {
-    const latest = sprints[0]
-    try {
-      const made = (await api('duplicate', { board: latest.id, name, folder: latest.board_folder_id })).duplicate_board.board
-      setNav(await api('nav'))
-      location.hash = home(made.id)
-      return true
-    } catch (e) { setNotice(`Sprint not created: ${e.message}`) }
-  }
   const go = (boardId, itemId) => {
     if (!boards.some(b => b.id === boardId)) return false
     if (boardId === id) setOpenId(itemId || null)
@@ -368,10 +352,10 @@ function Hub() {
             className="ml-auto grid size-7 place-items-center rounded-md text-base text-dim hover:bg-raise hover:text-ink">{theme === 'light' ? '☾' : '☀'}</button>
         </p>
         {nav && <>
-          {pinnedBoards(pins, boards).length > 0 && (
+          {pinnedBoards(pins, [...boards, ...views]).length > 0 && (
             <div className="mb-2 border-b border-line pb-2">
               <p className="px-2 py-1 text-xs text-dim" title="Drag a board to change its place. Pins are saved in this browser.">Pinned</p>
-              {pinnedBoards(pins, boards).map(b => <BoardLink key={b.id} board={b} current={id} pinned onPin={pin} to={home} drag={{
+              {pinnedBoards(pins, [...boards, ...views]).map(b => <BoardLink key={b.id} board={b} current={id} pinned onPin={pin} to={home} drag={{
                 draggable: true,
                 onDragStart: e => e.dataTransfer.setData(PIN, b.id),
                 onDragOver: e => e.dataTransfer.types.includes(PIN) && e.preventDefault(),
@@ -380,8 +364,7 @@ function Hub() {
             </div>
           )}
           {nav.folders.map(f => [f, boards.filter(b => b.board_folder_id === f.id)]).filter(x => x[1].length)
-            .map(([f, list]) => <Folder key={f.id} name={f.name} boards={list} current={id} pins={pins} onPin={pin} to={home}
-              {...(sprints[0]?.board_folder_id === f.id && { onNew: newSprint, suggest: nextSprintName(sprints[0].name, year) })} />)}
+            .map(([f, list]) => <Folder key={f.id} name={f.name} boards={list} views={views} current={id} pins={pins} onPin={pin} to={home} />)}
           {boards.filter(b => !b.board_folder_id).map(b => <BoardLink key={b.id} board={b} current={id} pinned={pins.includes(b.id)} onPin={pin} to={home} />)}
         </>}
         <button onClick={() => saveKey('')} title="Removes your monday API key from this browser"
@@ -441,7 +424,7 @@ function Hub() {
       </main>
 
       <AnimatePresence>
-        {openItem && <TaskPanel key={openItem.id} board={board} item={openItem} onChange={change} onRemove={remove} sub={sub} sprints={sprints} onPlan={plan} onGo={go} onOpenLinked={openLinked} onClose={() => setOpenId(null)} />}
+        {openItem && <TaskPanel key={openItem.id} board={board} item={openItem} onChange={change} onRemove={remove} sub={sub} sprints={sprints} onPlan={plan} onOpenLinked={openLinked} onClose={() => setOpenId(null)} />}
       </AnimatePresence>
       {notice && (
         <p role="alert" className="fixed bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-rose-500/50 bg-panel px-4 py-2 text-danger shadow-xl">

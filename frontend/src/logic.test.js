@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { statusChoices, movePin, pinnedBoards, togglePin, assignees, filterItems, byAssignee, byStatus, labelOptions, nextSprintName, linkTarget, looksLikeMarkdown, sprintCopy, opsParts, listGroups, normalize, sprintDates, sprintState, stats, statusRank, STATUS_ORDER } from './logic.js'
+import { statusChoices, movePin, pinnedBoards, togglePin, assignees, filterItems, cardLink, cardPrompt, byAssignee, byStatus, labelOptions, linkTarget, looksLikeMarkdown, sprintViews, opsParts, listGroups, normalize, sprintDates, sprintState, stats, statusRank, STATUS_ORDER } from './logic.js'
 
 const item = (status, extra = {}) => ({ f: { status, assignee: '', 'sprint points': '', 'due date': '', ...extra } })
 
@@ -79,39 +79,39 @@ test('looksLikeMarkdown spots markdown marks and leaves plain prose alone', () =
   for (const plain of ['Just a sentence.', 'a * b - c', 'price is 3.5']) assert.ok(!looksLikeMarkdown(plain), plain)
 })
 
-test('sprintCopy pairs columns by title, matches labels loosely and links back to the source card', () => {
-  const col = (id, title, type, text, value) => ({ id, type, text, value: value === undefined ? JSON.stringify(text) : value, column: { title } })
-  const source = { id: '77', board: { id: '500' }, column_values: [
-    col('status', 'Status', 'status', 'In Test', '{"index":3}'),
-    col('priority', 'Priority', 'status', 'Prioritized', '{"index":9}'),
-    col('assignee', 'Assignee', 'people', 'Ann', '{"changed_at":"x","personsAndTeams":[{"id":1,"kind":"person"}]}'),
-    col('pts_a', 'Sprint Points', 'numbers', '5'),
-    col('team', 'Development Team', 'dropdown', 'Genesis, Unknown Team', '{"ids":[1,2]}'),
-    col('files', 'Files', 'file', 'a.png', '{"files":[]}'),
-    col('empty', 'Tags', 'text', '', null),
-  ] }
-  const target = { name: 'Sprint 15', groups: [{ id: 'old', title: 'Archived (ClickUp)' }, { id: 'g15', title: 'Sprint 15' }], columns: [
-    { id: 'status', title: 'Status', type: 'status', settings_str: '{"labels":{"1":"in test","8":"sprint-planned"}}' },
-    { id: 'priority', title: 'Priority', type: 'status', settings_str: '{"labels":{"3":"High"}}' },
-    { id: 'assignee', title: 'Assignee', type: 'people' },
-    { id: 'pts_b', title: 'Sprint Points', type: 'numbers' },
-    { id: 'team', title: 'Development Team', type: 'dropdown', settings_str: '{"labels":[{"id":0,"name":"Genesis"},{"id":1,"name":"Genesis"}]}' },
-    { id: 'files', title: 'Files', type: 'file' },
-    { id: 'tags', title: 'Tags', type: 'text' },
-    { id: 'back', title: 'Sprint-Ready card', type: 'board_relation', settings_str: '{"boardIds":[500]}' },
-    { id: 'other', title: 'Connect boards', type: 'board_relation', settings_str: '{}' },
-  ] }
-  assert.deepEqual(sprintCopy(source, target), { group: 'g15', linked: true, values: {
-    status: { label: 'in test' }, assignee: { personsAndTeams: [{ id: 1, kind: 'person' }] }, pts_b: '5', team: { labels: ['Genesis'] }, back: { item_ids: [77] },
-  } })
-  const fresh = sprintCopy({ ...source, column_values: [col('status', 'Status', 'status', 'Researching', '{"index":14}')] }, { ...target, columns: target.columns.slice(0, 1) })
-  assert.deepEqual(fresh, { group: 'g15', linked: false, values: { status: { label: 'sprint-planned' } } })
+test('sprint views are the views whose filter names a Sprints item, newest first, as query params', () => {
+  const rule = (column_id, compare_value, operator = 'ANY_OF') => ({ operator: 'AND', rules: [{ column_id, compare_value, compare_attribute: '', operator }] })
+  const views = [
+    { id: '1', name: 'Genesis', filter: { operator: 'AND', groups: [rule('team', [10])] } },
+    { id: '3', name: 'DevStorm · Sprint 15', filter: { operator: 'AND', groups: [rule('sprints', [3373076785])] } },
+    { id: '2', name: 'NW Sprint 16', filter: { operator: 'AND', groups: [rule('team', [12]), rule('status', [10], 'NOT_ANY_OF'), rule('sprints', [3434651312])] } },
+  ]
+  const date = (title, text) => ({ text, column: { title } })
+  const items = [
+    { id: '3373076785', name: 'Sprint 15', column_values: [date('Start date', ''), date('End Date', '')] },
+    { id: '3434651312', name: 'Sprint 16', column_values: [date('Start date', '2026-12-14'), date('End Date', '2026-12-27')] },
+  ]
+  const [nw, ds] = sprintViews('500', views, items)
+  assert.equal(nw.id, '500.2')
+  assert.equal(nw.sprint.name, 'Sprint 16')
+  assert.equal(sprintState(nw.dates, new Date(2026, 11, 27, 18)), 'In progress')
+  assert.deepEqual(nw.q.groups[1], { operator: 'and', rules: [{ column_id: 'status', compare_value: [10], operator: 'not_any_of' }] })
+  assert.equal(ds.dates, null)
+  assert.equal(sprintViews('500', views, []).length, 0)
 })
 
-test('the next sprint follows on from the latest one', () => {
-  assert.equal(nextSprintName('Sprint 14 (16/11 - 30/11)', 2026), 'Sprint 15 (01/12 - 15/12)')
-  assert.equal(nextSprintName('Sprint 15 (21/12 - 3/1)', 2026), 'Sprint 16 (04/01 - 17/01)')
-  assert.equal(nextSprintName('Roadmap 2026', 2026), null)
+test('a card copies as a Cuma link and as a prompt with its open subtasks', () => {
+  const sub = (name, status) => ({ name, column_values: [{ id: 'status', text: status, column: { title: 'Status' } }] })
+  const card = { id: '42', name: 'Login page', url: 'https://x.monday.com/boards/1/pulses/42',
+    f: { status: 'in progress', priority: 'High', assignee: 'Ann', description: 'Fix the form' }, subitems: [sub('API', 'Done'), sub('UI', 'Open')] }
+  const link = cardLink('https://cuma.example/', '42')
+  assert.equal(link, 'https://cuma.example/#/card/42')
+  const p = cardPrompt(card, 'Sprint 15', link)
+  assert.match(p, /# Login page\nCard ID: 42\nBoard: Sprint 15\nStatus: in progress\nPriority: High\nAssignee: Ann\n/)
+  assert.match(p, /Cuma: https:\/\/cuma\.example\/#\/card\/42/)
+  assert.match(p, /## Description\nFix the form/)
+  assert.match(p, /## Open subtasks\n- UI\n$/)
+  assert.doesNotMatch(p, /Sprint points|- API/)
 })
 
 test('filters: team, any of the picked people, Me mode with subtask owners, and text', () => {
