@@ -158,23 +158,26 @@ export const looksLikeMarkdown = text => /^\s{0,3}(#{1,6} |[-*+] |\d+[.)] |> |``
 
 // Sprints are items on the Sprints board; a team's sprint is a filtered view of Sprint-Ready whose filter names one of those items.
 // views: Sprint-Ready's views with their filter; items: the Sprints board's items. Newest sprint first.
+// skip: ids of the columns whose rules are left out. A team's view may hide finished work, but a sprint here has a column for
+// every status, and a card moved into a hidden one would vanish on the next reload.
 export const sprintItems = items => items.map(it => {
   const day = t => it.column_values.find(c => key(c.column.title) === t)?.text
   const start = day('start date'), end = day('end date')
   return { id: it.id, name: it.name, dates: start && end ? { start: localDate(start), end: new Date(end.slice(0, 10) + 'T23:59:59') } : null }
 }).sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true }))
-export function sprintViews(boardId, views, items) {
+export function sprintViews(boardId, views, items, skip = []) {
   const sprints = sprintItems(items)
   return views.flatMap(v => {
     const ids = (v.filter?.groups || []).flatMap(g => g.rules).flatMap(r => r.compare_value || []).map(String)
     const sprint = sprints.find(s => ids.includes(s.id))
-    return sprint ? [{ id: `${boardId}.${v.id}`, board: boardId, name: v.name, sprint, dates: sprint.dates, q: viewQuery(v.filter) }] : []
+    return sprint ? [{ id: `${boardId}.${v.id}`, board: boardId, name: v.name, sprint, dates: sprint.dates, q: viewQuery(v.filter, skip) }] : []
   }).sort((a, b) => b.sprint.name.localeCompare(a.sprint.name, undefined, { numeric: true }))
 }
 // A view's filter as items_page query_params: the API wants the same tree with lower-case operators.
-export const viewQuery = f => ({
+export const viewQuery = (f, skip = []) => ({
   operator: key(f.operator),
-  groups: f.groups.map(g => ({ operator: key(g.operator), rules: g.rules.map(r => ({ column_id: r.column_id, compare_value: r.compare_value, operator: key(r.operator) })) })),
+  groups: f.groups.map(g => ({ operator: key(g.operator), rules: g.rules.filter(r => !skip.includes(r.column_id))
+    .map(r => ({ column_id: r.column_id, compare_value: r.compare_value, operator: key(r.operator) })) })).filter(g => g.rules.length),
 })
 
 // A Cuma link that opens one card wherever it lives: #/card/<item id>.

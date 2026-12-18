@@ -46,7 +46,7 @@ const QUERIES = {
   labels: 'query($id: [ID!]) { boards(ids: $id) { columns(types: [status]) { id title settings_str } } }',
   // shortcut: reads the first 500 sprints; page through them if the Sprints board ever holds more.
   sprints: `query($views: [ID!], $sprints: [ID!]) {
-    views: boards(ids: $views) { views { id name filter } }
+    views: boards(ids: $views) { columns(types: [status]) { id title } views { id name filter } }
     sprints: boards(ids: $sprints) { items_page(limit: 500) { items { id name column_values(types: [date]) { text column { title } } } } }
   }`,
   // puts a card in a sprint: the connect-boards column takes JSON, which change_simple_column_value does not

@@ -178,7 +178,8 @@ function Hub() {
   // The teams' sprints: filtered views of Sprint-Ready, each naming an item of the Sprints board. Without them only boards show.
   const [sprintData, setSprintData] = useState(null)
   useEffect(() => { api('sprints').then(setSprintData).catch(e => { setSprintData({}); setNotice(`Sprints not loaded: ${e.message}`) }) }, [])
-  const views = useMemo(() => sprintViews(SPRINT_READY, sprintData?.views?.[0]?.views || [], sprintData?.sprints?.[0]?.items_page.items || []), [sprintData])
+  const views = useMemo(() => sprintViews(SPRINT_READY, sprintData?.views?.[0]?.views || [], sprintData?.sprints?.[0]?.items_page.items || [],
+    (sprintData?.views?.[0]?.columns || []).filter(c => key(c.title) === 'status').map(c => c.id)), [sprintData])
   const sprints = useMemo(() => sprintItems(sprintData?.sprints?.[0]?.items_page.items || []), [sprintData])  // newest first
   useEffect(() => { api('me').then(d => setMe(d.me)).catch(() => {}) }, [])  // without it the page works, minus Me mode
 
