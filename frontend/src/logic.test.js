@@ -98,6 +98,7 @@ test('sprint views are the views whose filter names a Sprints item, newest first
   assert.deepEqual(nw.q.groups[1], { operator: 'and', rules: [{ column_id: 'status', compare_value: [10], operator: 'not_any_of' }] })
   assert.equal(ds.dates, null)
   assert.equal(sprintViews('500', views, []).length, 0)
+  assert.deepEqual(sprintViews('500', views, items, ['status'])[0].q.groups.map(g => g.rules[0].column_id), ['team', 'sprints'])
 })
 
 test('a card copies as a Cuma link and as a prompt with its open subtasks', () => {
