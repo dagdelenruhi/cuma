@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { api, forget, loadBoard, remember, saveKey, savedKey, SPRINT_READY } from './api.js'
-import { assignees, filterItems, groupBy, key, movePin, pinnedBoards, split, sprintDates, sprintItems, sprintState, sprintViews, stats, togglePin } from './logic.js'
+import { assignees, filterItems, groupBy, groupKey, groupText, key, movePin, offRows, pinnedBoards, split, sprintDates, sprintItems, sprintState, sprintViews, stats, switchable, togglePin, viewQuery } from './logic.js'
 import { BoardView, ListView, ReportView } from './views.jsx'
 import { PeopleFilter } from './ui.jsx'
 import { TaskPanel } from './TaskPanel.jsx'
@@ -103,6 +103,30 @@ const Skeleton = () => (
   </div>
 )
 
+// The conditions of a sprint's view in monday, as switches. off: keys of the rows switched off. The row naming the sprint stays on.
+function ViewFilters({ view, columns, off, onToggle }) {
+  const rows = switchable(view)
+  if (!rows.length) return null
+  const row = (g, on, toggle) => (
+    <label key={groupKey(g)} title={toggle ? undefined : 'This condition makes the view a sprint'}
+      className={`flex items-start gap-2 rounded px-2 py-1.5 ${toggle ? 'cursor-pointer hover:bg-raise' : 'text-dim'}`}>
+      <input type="checkbox" checked={on} disabled={!toggle} onChange={toggle} className="mt-0.5 accent-accent" />{groupText(g, columns, view.sprint)}
+    </label>
+  )
+  return (
+    <details className="relative">
+      <summary title="The conditions of this sprint's view in monday. Switch one off to see the cards it hides; the choice is saved in this browser."
+        className="cursor-pointer list-none rounded-lg border border-line bg-panel px-2.5 py-1.5 text-dim hover:text-ink">
+        Filters · {rows.length - off.length}/{rows.length}
+      </summary>
+      <div className="absolute right-0 z-20 mt-1 w-72 rounded-lg border border-line bg-panel p-1.5 shadow-xl">
+        {view.filter.groups.filter(g => view.locked.includes(groupKey(g))).map(g => row(g, true))}
+        {rows.map(g => row(g, !off.includes(groupKey(g)), () => onToggle(groupKey(g))))}
+      </div>
+    </details>
+  )
+}
+
 // First screen: everyone signs in with their own monday API key, so their changes carry their own name and rights.
 function KeyScreen() {
   const [key, setKey] = useState('')
@@ -178,8 +202,8 @@ function Hub() {
   // The teams' sprints: filtered views of Sprint-Ready, each naming an item of the Sprints board. Without them only boards show.
   const [sprintData, setSprintData] = useState(null)
   useEffect(() => { api('sprints').then(setSprintData).catch(e => { setSprintData({}); setNotice(`Sprints not loaded: ${e.message}`) }) }, [])
-  const views = useMemo(() => sprintViews(SPRINT_READY, sprintData?.views?.[0]?.views || [], sprintData?.sprints?.[0]?.items_page.items || [],
-    (sprintData?.views?.[0]?.columns || []).filter(c => key(c.title) === 'status').map(c => c.id)), [sprintData])
+  const views = useMemo(() => sprintViews(SPRINT_READY, sprintData?.views?.[0]?.views || [], sprintData?.sprints?.[0]?.items_page.items || []), [sprintData])
+  const viewColumns = useMemo(() => sprintData?.views?.[0]?.columns || [], [sprintData])
   const sprints = useMemo(() => sprintItems(sprintData?.sprints?.[0]?.items_page.items || []), [sprintData])  // newest first
   useEffect(() => { api('me').then(d => setMe(d.me)).catch(() => {}) }, [])  // without it the page works, minus Me mode
 
@@ -188,6 +212,22 @@ function Hub() {
   const entry = views.find(v => v.id === id)  // the sprint view open, if one is
   const boardId = entry?.board || id
   const valid = boards.some(b => b.id === id) || !!entry
+  // The conditions of the sprint's view switched off, saved per view in this browser; by default those that hide finished cards.
+  // Worked out while rendering, not in an effect, so a board never loads with the previous view's choice.
+  const [filterSaves, setFilterSaves] = useState(0)  // bumped on every save, to read the choice again
+  const off = useMemo(() => {
+    if (!entry) return []
+    let saved = null
+    try { saved = localStorage['view_filters:' + entry.id] ? [].concat(JSON.parse(localStorage['view_filters:' + entry.id])) : null } catch {}
+    return offRows(entry, viewColumns, saved)
+  }, [entry, viewColumns, filterSaves])
+  const toggleRow = k => {
+    try { localStorage['view_filters:' + entry.id] = JSON.stringify(off.includes(k) ? off.filter(x => x !== k) : [...off, k]) } catch {}
+    setFilterSaves(n => n + 1)
+  }
+  // what is loaded and cached: a sprint view under one set of filters, or a plain board
+  const source = useMemo(() => (entry ? { ...entry, q: viewQuery(entry.filter, off) } : undefined), [entry, off])
+  const loadId = entry ? `${id}.${off.join('|')}` : id
 
   useEffect(() => {  // a #/card/<id> link: find the card's board, then open the card there
     if (id !== 'card' || !nav) return
@@ -207,17 +247,28 @@ function Hub() {
     else setError('No boards found in the workspace.')
   }, [nav, sprintData, valid, boards])
 
+  const shownId = useRef(null)  // the board on screen; another set of filters on it keeps the search, the open card and the menus
   useEffect(() => {
     if (!valid) return
     let live = true
-    setBoard(null); setError(''); setQ(''); setPicked(savedPicks(id)); setOpenId(wanted.current); wanted.current = null
-    // later pages are appended, so edits made while the rest loads stay; a card created meanwhile may come back in a page
-    const add = p => setBoard(b => (b ? { ...b, items: [...b.items, ...p.items.filter(it => !b.items.some(x => x.id === it.id))] } : { ...p, loading: true }))
-    const load = loadBoard(id, p => live && add(p), entry)
+    if (shownId.current !== id) {
+      shownId.current = id
+      setBoard(null); setError(''); setQ(''); setPicked(savedPicks(id)); setOpenId(wanted.current); wanted.current = null
+    } else setBoard(b => b && { ...b, loading: true })  // the cards under the old filters stay until the new ones come
+    // The first page replaces what is shown; later pages are appended, so edits made while the rest loads stay.
+    // A card created meanwhile may come back in a page.
+    let paged = false
+    const add = p => {
+      const first = !paged
+      paged = true
+      setBoard(b => (b && !first ? { ...b, items: [...b.items, ...p.items.filter(it => !b.items.some(x => x.id === it.id))] } : { ...p, loading: true }))
+    }
+    const load = loadBoard(loadId, p => live && add(p), source)
     let done = false
-    load.then(full => { done = true; live && setBoard(b => remember(b ? { ...b, group: full.group, loading: false } : full)) }).catch(e => live && setError(e.message))
-    return () => { live = false; if (!done) load.then(() => forget(id), () => {}) }  // left mid-load: edits made meanwhile are not in the cached copy, so reload next time
-  }, [id, valid])
+    // a cached board comes without pages, so it replaces what is shown
+    load.then(full => { done = true; live && setBoard(b => remember(b && paged ? { ...b, group: full.group, loading: false } : full)) }).catch(e => live && setError(e.message))
+    return () => { live = false; if (!done) load.then(() => forget(loadId), () => {}) }  // left mid-load: edits made meanwhile are not in the cached copy, so reload next time
+  }, [loadId, valid])
 
   // Every 10 s while the tab is visible, reload the board in the background if monday logged a change since the last look.
   // An edit made during a reload is overwritten for a moment, then comes back with the next reload, since it is logged too.
@@ -231,8 +282,8 @@ function Hub() {
       try {
         const log = (await api('latest', { id: boardId })).boards[0]?.activity_logs[0]?.id
         if (last !== undefined && log !== last) {
-          forget(id)
-          const fresh = await loadBoard(id, undefined, entry)
+          forget(loadId)
+          const fresh = await loadBoard(loadId, undefined, source)
           if (live) setBoard(fresh)
         }
         last = log
@@ -241,7 +292,7 @@ function Hub() {
     look()
     const timer = setInterval(look, 10000)
     return () => { live = false; clearInterval(timer) }
-  }, [id, loaded])
+  }, [loadId, loaded])
 
   const myName = mine && me?.name
   const people = useMemo(() => assignees(filterItems(board?.items || [], { team }), me?.name), [board, team, me])
@@ -406,6 +457,7 @@ function Hub() {
                     {teams.map(t => <option key={t}>{t}</option>)}
                   </select>
                 )}
+                {entry && <ViewFilters view={entry} columns={viewColumns} off={off} onToggle={toggleRow} />}
                 <PeopleFilter people={people} picked={shown} onToggle={n => pick(picked.includes(n) ? picked.filter(x => x !== n) : [...picked, n])} />
                 {me && (
                   <button onClick={flipMine} aria-pressed={mine} title={mine ? 'Me mode is on: only cards assigned to you, or with a subtask you own. Click to show everyone’s.' : 'Me mode: show only your cards, on every board'}

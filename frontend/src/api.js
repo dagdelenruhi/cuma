@@ -45,8 +45,9 @@ const QUERIES = {
   // the status-type columns of a board with their label choices; used for the board the subtasks live on
   labels: 'query($id: [ID!]) { boards(ids: $id) { columns(types: [status]) { id title settings_str } } }',
   // shortcut: reads the first 500 sprints; page through them if the Sprints board ever holds more.
+  // The columns name the views' filter conditions before a sprint's cards load.
   sprints: `query($views: [ID!], $sprints: [ID!]) {
-    views: boards(ids: $views) { columns(types: [status]) { id title } views { id name filter } }
+    views: boards(ids: $views) { views { id name filter } columns { id title type settings_str } }
     sprints: boards(ids: $sprints) { items_page(limit: 500) { items { id name column_values(types: [date]) { text column { title } } } } }
   }`,
   // puts a card in a sprint: the connect-boards column takes JSON, which change_simple_column_value does not
@@ -113,7 +114,8 @@ export const remember = board => {
 
 // shortcut: loads every item of a board into the browser; move filtering to monday if boards like Sprint-Ready feel slow.
 // onPage gets each page as soon as it arrives, so big boards show their first cards without waiting for the last.
-// view: a sprint view from sprintViews, whose cards alone are loaded; id is then "<board id>.<view id>".
+// view: a sprint view from sprintViews, whose cards alone are loaded with its query `q`; id is then "<board id>.<view id>.<filters>",
+// so the same view under other filters is cached apart.
 export function loadBoard(id, onPage, view) {
   const shape = items => (view ? { ...normalize(board, items), key: id, name: view.name, dates: view.dates } : normalize(board, items))
   let board

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { statusChoices, movePin, pinnedBoards, togglePin, assignees, filterItems, cardLink, cardPrompt, byAssignee, byStatus, labelOptions, linkTarget, looksLikeMarkdown, sprintViews, opsParts, listGroups, normalize, sprintDates, sprintState, stats, statusRank, STATUS_ORDER } from './logic.js'
+import { defaultOff, groupKey, groupText, offRows, switchable, viewQuery, statusChoices, movePin, pinnedBoards, togglePin, assignees, filterItems, cardLink, cardPrompt, byAssignee, byStatus, labelOptions, linkTarget, looksLikeMarkdown, sprintViews, opsParts, listGroups, normalize, sprintDates, sprintState, stats, statusRank, STATUS_ORDER } from './logic.js'
 
 const item = (status, extra = {}) => ({ f: { status, assignee: '', 'sprint points': '', 'due date': '', ...extra } })
 
@@ -98,7 +98,39 @@ test('sprint views are the views whose filter names a Sprints item, newest first
   assert.deepEqual(nw.q.groups[1], { operator: 'and', rules: [{ column_id: 'status', compare_value: [10], operator: 'not_any_of' }] })
   assert.equal(ds.dates, null)
   assert.equal(sprintViews('500', views, []).length, 0)
-  assert.deepEqual(sprintViews('500', views, items, ['status'])[0].q.groups.map(g => g.rules[0].column_id), ['team', 'sprints'])
+})
+
+test('a sprint view leaves out its Status conditions by default, and its other conditions can be switched off but not the sprint', () => {
+  const group = (column_id, compare_value, operator = 'ANY_OF') => ({ operator: 'AND', rules: [{ column_id, compare_value, compare_attribute: '', operator }] })
+  const col = (id, title, type, settings = {}) => ({ id, title, type, settings_str: JSON.stringify(settings) })
+  const columns = [
+    col('status', 'Status', 'status', { labels: { 6: 'Backlog', 10: 'Completed' } }),
+    col('team', 'Development Team', 'dropdown', { labels: [{ id: 12, name: 'Nights Watch' }] }),
+    col('sprints', 'Sprints', 'board_relation'), col('assignee', 'Assignee', 'people'),
+  ]
+  const team = group('team', [12]), notDone = group('status', [10], 'NOT_ANY_OF'), sprint = group('sprints', [3434651312])
+  const notBacklog = group('status', [6], 'NOT_ANY_OF'), notAnn = group('assignee', ['person-1'], 'NOT_ANY_OF'), notTeam = group('team', [12], 'NOT_ANY_OF')
+  const items = [{ id: '3434651312', name: 'Sprint 16', column_values: [] }]
+  const view = groups => sprintViews('500', [{ id: '2', name: 'NW Sprint 16', filter: { operator: 'AND', groups } }], items)[0]
+  const nw = view([team, notDone, sprint, notBacklog, notAnn, notTeam])
+
+  assert.deepEqual(nw.locked, [groupKey(sprint)])
+  assert.deepEqual(switchable(nw), [team, notDone, notBacklog, notAnn, notTeam])
+  assert.deepEqual(defaultOff(nw, columns), [groupKey(notDone), groupKey(notBacklog)])  // the rows on the Status column
+  assert.deepEqual(viewQuery(nw.filter, defaultOff(nw, columns)).groups.map(g => g.rules[0].column_id), ['team', 'sprints', 'assignee', 'team'])
+
+  // a saved choice wins; rows gone from monday and the sprint row drop out of it
+  assert.deepEqual(offRows(nw, columns, [groupKey(team), groupKey(sprint), 'gone:any_of:1']), [groupKey(team)])
+  assert.deepEqual(offRows(nw, columns, []), [])
+  assert.deepEqual(offRows(nw, columns, null), [groupKey(notDone), groupKey(notBacklog)])
+  // rows joined by OR are not offered
+  assert.deepEqual(switchable({ ...nw, filter: { ...nw.filter, operator: 'OR' } }), [])
+
+  assert.equal(groupText(notDone, columns, nw.sprint), 'Status is not Completed')
+  assert.equal(groupText(team, columns, nw.sprint), 'Development Team is Nights Watch')
+  assert.equal(groupText(sprint, columns, nw.sprint), 'Sprints is Sprint 16')
+  assert.equal(groupText(notAnn, columns, nw.sprint), 'Assignee is not 1 person')
+  assert.equal(groupText(group('gone', [3]), columns, nw.sprint), 'gone is 3')
 })
 
 test('a card copies as a Cuma link and as a prompt with its open subtasks', () => {

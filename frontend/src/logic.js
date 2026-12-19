@@ -158,27 +158,71 @@ export const looksLikeMarkdown = text => /^\s{0,3}(#{1,6} |[-*+] |\d+[.)] |> |``
 
 // Sprints are items on the Sprints board; a team's sprint is a filtered view of Sprint-Ready whose filter names one of those items.
 // views: Sprint-Ready's views with their filter; items: the Sprints board's items. Newest sprint first.
-// skip: ids of the columns whose rules are left out. A team's view may hide finished work, but a sprint here has a column for
-// every status, and a card moved into a hidden one would vanish on the next reload.
 export const sprintItems = items => items.map(it => {
   const day = t => it.column_values.find(c => key(c.column.title) === t)?.text
   const start = day('start date'), end = day('end date')
   return { id: it.id, name: it.name, dates: start && end ? { start: localDate(start), end: new Date(end.slice(0, 10) + 'T23:59:59') } : null }
 }).sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true }))
-export function sprintViews(boardId, views, items, skip = []) {
+export function sprintViews(boardId, views, items) {
   const sprints = sprintItems(items)
   return views.flatMap(v => {
     const ids = (v.filter?.groups || []).flatMap(g => g.rules).flatMap(r => r.compare_value || []).map(String)
     const sprint = sprints.find(s => ids.includes(s.id))
-    return sprint ? [{ id: `${boardId}.${v.id}`, board: boardId, name: v.name, sprint, dates: sprint.dates, q: viewQuery(v.filter, skip) }] : []
+    if (!sprint) return []
+    const locked = v.filter.groups.filter(g => g.rules.some(r => [].concat(r.compare_value).map(String).includes(sprint.id))).map(groupKey)
+    return [{ id: `${boardId}.${v.id}`, board: boardId, name: v.name, sprint, dates: sprint.dates, filter: v.filter, locked, q: viewQuery(v.filter) }]
   }).sort((a, b) => b.sprint.name.localeCompare(a.sprint.name, undefined, { numeric: true }))
 }
 // A view's filter as items_page query_params: the API wants the same tree with lower-case operators.
-export const viewQuery = (f, skip = []) => ({
+// off: keys of the condition rows left out (see groupKey).
+export const viewQuery = (f, off = []) => ({
   operator: key(f.operator),
-  groups: f.groups.map(g => ({ operator: key(g.operator), rules: g.rules.filter(r => !skip.includes(r.column_id))
-    .map(r => ({ column_id: r.column_id, compare_value: r.compare_value, operator: key(r.operator) })) })).filter(g => g.rules.length),
+  groups: f.groups.filter(g => !off.includes(groupKey(g)))
+    .map(g => ({ operator: key(g.operator), rules: g.rules.map(r => ({ column_id: r.column_id, compare_value: r.compare_value, operator: key(r.operator) })) })),
 })
+
+// A condition row of a view's filter (a group) is named by what it says, not by its place, so a choice saved in this browser
+// still means the same row after someone reorders or adds rows in monday.
+export const groupKey = g => g.rules.map(r => `${r.column_id}:${key(r.operator)}:${[].concat(r.compare_value).join(',')}`).join('&')
+
+// The label a status or dropdown column gives a filter value: status labels are keyed by index, dropdown labels are a list.
+function valueName(column, v) {
+  const labels = JSON.parse(column?.settings_str || '{}').labels
+  const l = Array.isArray(labels) ? labels.find(x => String(x.id) === String(v)) : labels?.[v]
+  return l == null ? null : l.name ?? l
+}
+
+// The rows of a sprint view's filter the user may switch off: every row but the one naming the sprint. Rows joined by OR are not
+// offered, since leaving one out would narrow the view instead of widening it.
+export const switchable = view => (key(view.filter?.operator) === 'and' ? view.filter.groups.filter(g => !view.locked.includes(groupKey(g))) : [])
+
+// Rows off until the user says otherwise: those on the Status column. A team's view may hide finished work, but a sprint here has a
+// column for every status, so it shows its done work, and a card moved into a status the view hides does not vanish on the next reload.
+export function defaultOff(view, columns) {
+  const onStatus = r => columns.find(c => c.id === r.column_id)?.type === 'status'
+  return switchable(view).filter(g => g.rules.every(onStatus)).map(groupKey)
+}
+
+// The rows switched off: the saved choice (keys of rows since removed in monday drop out), else the defaults.
+export function offRows(view, columns, saved) {
+  const keys = switchable(view).map(groupKey)
+  return saved ? saved.filter(k => keys.includes(k)) : defaultOff(view, columns)
+}
+
+const OPERATOR = { any_of: 'is', not_any_of: 'is not', is_empty: 'is empty', is_not_empty: 'is not empty', contains_text: 'contains', not_contains_text: 'does not contain' }
+// A condition row in words, e.g. "Status is not Completed". sprint: the view's sprint item, named instead of its id.
+// shortcut: people are counted, not named; look them up with the users query if the count is not enough.
+export function groupText(g, columns, sprint) {
+  return g.rules.map(r => {
+    const col = columns.find(c => c.id === r.column_id), values = [].concat(r.compare_value ?? [])
+    const named = values.map(v => (sprint && String(v) === sprint.id ? sprint.name : valueName(col, v)))
+    const people = values.filter(v => /^person-/.test(v)).length
+    const text = people === values.length && people ? `${people} ${people === 1 ? 'person' : 'people'}`
+      : named.every(Boolean) ? named.join(' or ') : values.join(', ')
+    const op = OPERATOR[key(r.operator)] || key(r.operator).replace(/_/g, ' ')
+    return `${col?.title || r.column_id} ${op}${values.length ? ' ' + text : ''}`
+  }).join(key(g.operator) === 'or' ? ' or ' : ' and ')
+}
 
 // A Cuma link that opens one card wherever it lives: #/card/<item id>.
 export const cardLink = (base, id) => `${base}#/card/${id}`
