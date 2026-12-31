@@ -163,9 +163,15 @@ export const sprintItems = items => items.map(it => {
   const start = day('start date'), end = day('end date')
   return { id: it.id, name: it.name, dates: start && end ? { start: localDate(start), end: new Date(end.slice(0, 10) + 'T23:59:59') } : null }
 }).sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true }))
-export function sprintViews(boardId, views, items) {
+// Every sprint also gets a view of all teams' cards, listed after the teams' own, so a new sprint shows before anyone makes a view for it.
+export function sprintViews(boardId, views, items, columns = []) {
   const sprints = sprintItems(items)
-  return views.flatMap(v => {
+  const link = columns.find(c => key(c.title) === 'sprints')?.id
+  const whole = link ? sprints.filter(s => /^sprint\b/i.test(s.name)).map(s => ({  // the Sprints board also holds a "Backlog" item
+    id: `all-${s.id}`, name: `${s.name} · All teams`,
+    filter: { operator: 'AND', groups: [{ operator: 'AND', rules: [{ column_id: link, compare_value: [Number(s.id)], operator: 'ANY_OF' }] }] },
+  })) : []
+  return [...views, ...whole].flatMap(v => {
     const ids = (v.filter?.groups || []).flatMap(g => g.rules).flatMap(r => r.compare_value || []).map(String)
     const sprint = sprints.find(s => ids.includes(s.id))
     if (!sprint) return []

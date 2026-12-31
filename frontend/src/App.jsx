@@ -22,17 +22,14 @@ function useHash() {
   return hash
 }
 
-// views: the sprint views of each board, listed under it
-function Folder({ name, boards, views, current, pins, onPin, to }) {
-  const [open, setOpen] = useState(name === 'Sprints' || boards.some(b => b.id === current.split('.')[0]))
+function Folder({ name, boards, current, pins, onPin, to }) {
+  const [open, setOpen] = useState(name === 'Sprints' || boards.some(b => b.id === current))
   return (
     <div>
       <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-dim hover:text-ink">
         <motion.span animate={{ rotate: open ? 90 : 0 }}>▸</motion.span>{name}
       </button>
-      {open && boards.map(b => [b, ...views.filter(v => v.board === b.id)].map(x => (
-        <BoardLink key={x.id} board={x} current={current} indent={x === b ? 1 : 2} pinned={pins.includes(x.id)} onPin={onPin} to={to} />
-      )))}
+      {open && boards.map(b => <BoardLink key={b.id} board={b} current={current} indent pinned={pins.includes(b.id)} onPin={onPin} to={to} />)}
     </div>
   )
 }
@@ -48,7 +45,7 @@ function BoardLink({ board, current, indent, pinned, onPin, drag, to }) {
   return (
     <div className="group relative" {...drag}>
       <a href={to(board.id)} draggable={false} aria-current={active ? 'page' : undefined}
-        className={`relative flex justify-between gap-2 rounded-md py-1.5 pr-2 ${['pl-2', 'pl-6', 'pl-10'][indent || 0]} ${active ? 'text-ink' : 'text-ink/85 hover:bg-raise/60'}`}>
+        className={`relative flex justify-between gap-2 rounded-md py-1.5 pr-2 ${indent ? 'pl-6' : 'pl-2'} ${active ? 'text-ink' : 'text-ink/85 hover:bg-raise/60'}`}>
         {active && <Mark {...(!drag && { layoutId: 'side-active' })} className="absolute inset-0 rounded-md bg-linear-to-r from-accent/30 to-accent2/10 ring-1 ring-accent/40" />}
         <span className="relative truncate">{board.name}</span>
         <span className="relative text-xs text-dim group-focus-within:invisible group-hover:invisible">{board.items_count}</span>
@@ -202,7 +199,7 @@ function Hub() {
   // The teams' sprints: filtered views of Sprint-Ready, each naming an item of the Sprints board. Without them only boards show.
   const [sprintData, setSprintData] = useState(null)
   useEffect(() => { api('sprints').then(setSprintData).catch(e => { setSprintData({}); setNotice(`Sprints not loaded: ${e.message}`) }) }, [])
-  const views = useMemo(() => sprintViews(SPRINT_READY, sprintData?.views?.[0]?.views || [], sprintData?.sprints?.[0]?.items_page.items || []), [sprintData])
+  const views = useMemo(() => sprintViews(SPRINT_READY, sprintData?.views?.[0]?.views || [], sprintData?.sprints?.[0]?.items_page.items || [], sprintData?.views?.[0]?.columns), [sprintData])
   const viewColumns = useMemo(() => sprintData?.views?.[0]?.columns || [], [sprintData])
   const sprints = useMemo(() => sprintItems(sprintData?.sprints?.[0]?.items_page.items || []), [sprintData])  // newest first
   useEffect(() => { api('me').then(d => setMe(d.me)).catch(() => {}) }, [])  // without it the page works, minus Me mode
@@ -300,7 +297,7 @@ function Hub() {
   const shown = useMemo(() => (loaded ? picked.filter(n => people.some(p => p.name === n)) : picked), [loaded, picked, people])
   const items = useMemo(() => filterItems(board?.items || [], { team, people: shown, me: myName, q }), [board, team, shown, myName, q])
   const teams = useMemo(() => [...groupBy(board?.items || [], it => split(it.f['development team'])).keys()].sort(), [board])
-  const folder = nav?.folders.find(f => f.id === boards.find(b => b.id === boardId)?.board_folder_id)
+  const folder = nav?.folders.find(f => entry ? f.name === 'Sprints' : f.id === boards.find(b => b.id === boardId)?.board_folder_id)
   const openItem = board?.items.find(it => it.id === openId)
 
   // Writes show at once and are undone with a message if monday refuses them.
@@ -415,8 +412,9 @@ function Hub() {
               }} />)}
             </div>
           )}
-          {nav.folders.map(f => [f, boards.filter(b => b.board_folder_id === f.id)]).filter(x => x[1].length)
-            .map(([f, list]) => <Folder key={f.id} name={f.name} boards={list} views={views} current={id} pins={pins} onPin={pin} to={home} />)}
+          {/* the sprint views live on Sprint-Ready in monday, but people look for them next to the old sprint boards */}
+          {nav.folders.map(f => [f, [...(f.name === 'Sprints' ? views : []), ...boards.filter(b => b.board_folder_id === f.id)]]).filter(x => x[1].length)
+            .map(([f, list]) => <Folder key={f.id} name={f.name} boards={list} current={id} pins={pins} onPin={pin} to={home} />)}
           {boards.filter(b => !b.board_folder_id).map(b => <BoardLink key={b.id} board={b} current={id} pinned={pins.includes(b.id)} onPin={pin} to={home} />)}
         </>}
         <button onClick={() => saveKey('')} title="Removes your monday API key from this browser"
