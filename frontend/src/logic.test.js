@@ -100,6 +100,16 @@ test('sprint views are the views whose filter names a Sprints item, newest first
   assert.equal(sprintViews('500', views, []).length, 0)
 })
 
+test('a sprint without a view in monday still gets one for all teams, after the teams\' own; Backlog does not', () => {
+  const items = [['1', 'Sprint 17'], ['2', 'Sprint 18'], ['3', 'Backlog']].map(([id, name]) => ({ id, name, column_values: [] }))
+  const nw = { id: '9', name: 'NW Sprint 17', filter: { operator: 'AND', groups: [{ operator: 'AND', rules: [{ column_id: 'rel', compare_value: [1], operator: 'ANY_OF' }] }] } }
+  const views = sprintViews('500', [nw], items, [{ id: 'rel', title: 'Sprints' }])
+  assert.deepEqual(views.map(v => v.name), ['Sprint 18 · All teams', 'NW Sprint 17', 'Sprint 17 · All teams'])
+  assert.equal(views[0].id, '500.all-2')
+  assert.deepEqual(views[0].q.groups, [{ operator: 'and', rules: [{ column_id: 'rel', compare_value: [2], operator: 'any_of' }] }])
+  assert.deepEqual(switchable(views[0]), [])
+})
+
 test('a sprint view leaves out its Status conditions by default, and its other conditions can be switched off but not the sprint', () => {
   const group = (column_id, compare_value, operator = 'ANY_OF') => ({ operator: 'AND', rules: [{ column_id, compare_value, compare_attribute: '', operator }] })
   const col = (id, title, type, settings = {}) => ({ id, title, type, settings_str: JSON.stringify(settings) })
