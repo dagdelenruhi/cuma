@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { api, forget, loadBoard, remember, saveKey, savedKey, SPRINT_READY } from './api.js'
+import { api, boardColumns, forget, loadBoard, loadNav, loadPeople, loadSprints, remember, saveKey, savedKey, SPRINT_READY, SPRINTS } from './api.js'
 import { assignees, filterItems, groupBy, groupKey, groupText, key, movePin, offRows, pinnedBoards, split, sprintDates, sprintItems, sprintState, sprintViews, stats, switchable, togglePin, viewQuery } from './logic.js'
 import { BoardView, ListView, ReportView } from './views.jsx'
 import { PeopleFilter } from './ui.jsx'
@@ -56,12 +56,13 @@ function BoardLink({ board, current, indent, pinned, onPin, drag, to }) {
   )
 }
 
-// The cards go in the URL fragment, which browsers never send to a server; planning poker moves it to its own storage at once.
+// The cards go in the URL fragment, which browsers never send to a server. Planning poker reads the key from that fragment,
+// stores it in the moderator's browser and sends it only to api.monday.com, so the scores can be written back.
 // room: the poker room's topic, the team picked in the filter or else the sprint's name
 const pokerLink = (board, items, room) => `${POKER}/#${new URLSearchParams({ plan: board.id, items: items.map(it => it.id).join(','), room, key: savedKey() })}`
 
 function Header({ board, folder, today, items, team }) {
-  const now = new Date(), dates = board.dates || sprintDates(board.name, now.getFullYear()), s = stats(board.items, today)
+  const now = new Date(), dates = board.dates || sprintDates(board.name, now.getFullYear(), now), s = stats(board.items, today)
   const done = s.total ? Math.round(s.completed / s.total * 100) : 0
   const elapsed = dates ? Math.min(100, Math.max(0, (now - dates.start) / (dates.end - dates.start) * 100)) : 0
   const chip = 'rounded-md border border-line bg-panel/70 px-2 py-0.5 text-xs text-dim'
@@ -101,13 +102,13 @@ const Skeleton = () => (
 )
 
 // The conditions of a sprint's view in monday, as switches. off: keys of the rows switched off. The row naming the sprint stays on.
-function ViewFilters({ view, columns, off, onToggle }) {
+function ViewFilters({ view, columns, off, onToggle, names }) {
   const rows = switchable(view)
   if (!rows.length) return null
   const row = (g, on, toggle) => (
     <label key={groupKey(g)} title={toggle ? undefined : 'This condition makes the view a sprint'}
       className={`flex items-start gap-2 rounded px-2 py-1.5 ${toggle ? 'cursor-pointer hover:bg-raise' : 'text-dim'}`}>
-      <input type="checkbox" checked={on} disabled={!toggle} onChange={toggle} className="mt-0.5 accent-accent" />{groupText(g, columns, view.sprint)}
+      <input type="checkbox" checked={on} disabled={!toggle} onChange={toggle} className="mt-0.5 accent-accent" />{groupText(g, columns, view.sprint, names)}
     </label>
   )
   return (
@@ -121,6 +122,31 @@ function ViewFilters({ view, columns, off, onToggle }) {
         {rows.map(g => row(g, !off.includes(groupKey(g)), () => onToggle(groupKey(g))))}
       </div>
     </details>
+  )
+}
+
+function NewSprint({ onCreate }) {
+  const [open, setOpen] = useState(false)
+  const [name, setName] = useState('')
+  const [start, setStart] = useState('')
+  const [end, setEnd] = useState('')
+  const [busy, setBusy] = useState(false)
+  const field = 'rounded-md border border-line bg-bg px-2 py-1'
+  const submit = async e => {
+    e.preventDefault()
+    setBusy(true)
+    try { await onCreate(name.trim(), start, end); setName(''); setStart(''); setEnd(''); setOpen(false) }
+    catch {} finally { setBusy(false) }
+  }
+  if (!open) return <button onClick={() => setOpen(true)} className="mt-2 w-full rounded-md px-2 py-1.5 text-left text-dim hover:bg-raise hover:text-ink">New sprint</button>
+  return (
+    <form onSubmit={submit} className="mt-2 grid gap-1.5 px-2">
+      <input required value={name} onChange={e => setName(e.target.value)} placeholder="Sprint 19" aria-label="Sprint name" className={field} />
+      <input required type="date" value={start} onChange={e => setStart(e.target.value)} aria-label="Start date" className={field} />
+      <input required type="date" value={end} onChange={e => setEnd(e.target.value)} aria-label="End date" className={field} />
+      <p className="text-[11px] text-dim">A name starting with “Sprint” is listed under Sprints.</p>
+      <button disabled={busy} className="rounded-md bg-accent px-2 py-1 text-white disabled:opacity-40">{busy ? 'Saving…' : 'Create'}</button>
+    </form>
   )
 }
 
@@ -148,7 +174,7 @@ function KeyScreen() {
         <button disabled={state === 'busy' || !key.trim()} className="mt-4 w-full rounded-lg bg-accent px-3 py-2 font-medium text-white disabled:opacity-40">
           {state === 'busy' ? 'Checking…' : 'Continue'}
         </button>
-        <p className="mt-4 text-xs text-dim">The key is saved in this browser only and is sent to monday.com and nowhere else. “Sign out” removes it. Do not use this on a shared computer.</p>
+        <p className="mt-4 text-xs text-dim">The key is saved in this browser only and is sent to monday.com. “Sign out” removes it. Do not use this on a shared computer. Opening Planning poker from a sprint also puts the key in that page’s address fragment, so it can write the scores back; the fragment is not sent to the poker site’s server.</p>
         <p className="mt-2 text-xs text-dim">Cuma is open source: <a href={REPO} target="_blank" rel="noopener" className="underline hover:text-ink">read the code or open a pull request on GitHub</a>.</p>
       </form>
     </main>
@@ -195,14 +221,17 @@ function Hub() {
   const wanted = useRef(null)  // card to open once the board it lives on has loaded
   const today = useMemo(() => new Date(new Date().toDateString()), [])
 
-  useEffect(() => { api('nav').then(setNav).catch(e => setError(e.message)) }, [])
+  useEffect(() => { loadNav().then(setNav).catch(e => setError(e.message)) }, [])
   // The teams' sprints: filtered views of Sprint-Ready, each naming an item of the Sprints board. Without them only boards show.
   const [sprintData, setSprintData] = useState(null)
-  useEffect(() => { api('sprints').then(setSprintData).catch(e => { setSprintData({}); setNotice(`Sprints not loaded: ${e.message}`) }) }, [])
+  useEffect(() => { loadSprints().then(setSprintData).catch(e => { setSprintData({}); setNotice(`Sprints not loaded: ${e.message}`) }) }, [])
   const views = useMemo(() => sprintViews(SPRINT_READY, sprintData?.views?.[0]?.views || [], sprintData?.sprints?.[0]?.items_page.items || [], sprintData?.views?.[0]?.columns), [sprintData])
   const viewColumns = useMemo(() => sprintData?.views?.[0]?.columns || [], [sprintData])
   const sprints = useMemo(() => sprintItems(sprintData?.sprints?.[0]?.items_page.items || []), [sprintData])  // newest first
   useEffect(() => { api('me').then(d => setMe(d.me)).catch(() => {}) }, [])  // without it the page works, minus Me mode
+  const [directory, setDirectory] = useState([])  // people and teams, so a filter can name a person instead of counting them
+  useEffect(() => { loadPeople().then(setDirectory).catch(() => {}) }, [])
+  const names = useMemo(() => Object.fromEntries(directory.map(p => [p.id, p.name])), [directory])
 
   const boards = useMemo(() => (nav ? nav.boards.filter(b => b.type === 'board')
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })) : []), [nav])
@@ -238,7 +267,7 @@ function Hub() {
   useEffect(() => {  // no board in the URL yet: open a sprint that is running now
     if (!nav || !sprintData || valid || id === 'card') return
     const now = new Date(), running = x => x.dates && sprintState(x.dates, now) === 'In progress'
-    const old = boards.map(b => ({ ...b, dates: sprintDates(b.name, now.getFullYear()) })).filter(b => b.dates)
+    const old = boards.map(b => ({ ...b, dates: sprintDates(b.name, now.getFullYear(), now) })).filter(b => b.dates)
     const first = views.find(running) || old.find(running) || views[0] || old[0] || boards[0]
     if (first) location.replace(home(first.id))
     else setError('No boards found in the workspace.')
@@ -277,7 +306,8 @@ function Hub() {
       if (busy || document.hidden) return
       busy = true
       try {
-        const log = (await api('latest', { id: boardId })).boards[0]?.activity_logs[0]?.id
+        const watch = [boardId, board.subBoard].filter(Boolean)
+        const log = (await api('latest', { id: watch })).boards.map(b => b?.activity_logs?.[0]?.id || '').join()
         if (last !== undefined && log !== last) {
           forget(loadId)
           const fresh = await loadBoard(loadId, undefined, source)
@@ -289,7 +319,7 @@ function Hub() {
     look()
     const timer = setInterval(look, 10000)
     return () => { live = false; clearInterval(timer) }
-  }, [loadId, loaded])
+  }, [loadId, loaded, board?.subBoard])
 
   const myName = mine && me?.name
   const people = useMemo(() => assignees(filterItems(board?.items || [], { team }), me?.name), [board, team, me])
@@ -302,6 +332,7 @@ function Hub() {
 
   // Writes show at once and are undone with a message if monday refuses them.
   const apply = (itemId, f) => setBoard(b => remember({ ...b, items: b.items.map(it => (it.id === itemId ? { ...it, f: { ...it.f, ...f } } : it)) }))
+  const putItem = (itemId, fn) => setBoard(b => remember({ ...b, items: b.items.map(it => (it.id === itemId ? fn(it) : it)) }))
   const change = async (item, k, text, val) => {
     if (k === 'name') {  // the name is not a column value, but monday sets it through the same call
       if (text === item.name) return
@@ -309,12 +340,20 @@ function Hub() {
       put(text)
       return api('set', { board: board.id, item: item.id, col: 'name', val: text }).catch(e => { put(item.name); setNotice(`Not saved: ${e.message}`) })
     }
+    const people = Array.isArray(val)  // a people column is written by id, so two people with the same name stay apart, and a team can be assigned
     const prev = item.f[k] || ''
-    text = (board.labels[k] || []).find(l => key(l) === key(text)) ?? text  // board columns carry lower-case keys; monday wants the exact label
-    if (text === prev) return
-    apply(item.id, { [k]: text })
-    try { await api('set', { board: board.id, item: item.id, col: board.ids[k], val: val ?? text }) }
-    catch (e) { apply(item.id, { [k]: prev }); setNotice(`Not saved: ${e.message}`) }
+    const prevWho = item.who?.[k]
+    if (!people) text = (board.labels[k] || []).find(l => key(l) === key(text)) ?? text  // board columns carry lower-case keys; monday wants the exact label
+    if (!people && text === prev) return
+    const who = people ? val.map(p => ({ id: String(p.id), kind: p.kind || 'person' })) : prevWho
+    putItem(item.id, it => ({ ...it, f: { ...it.f, [k]: text }, who: { ...it.who, [k]: who } }))
+    try {
+      if (people) await api('link', { board: board.id, item: item.id, col: board.ids[k], val: JSON.stringify({ personsAndTeams: val }) })
+      else await api('set', { board: board.id, item: item.id, col: board.ids[k], val: val ?? text })
+    } catch (e) {
+      putItem(item.id, it => ({ ...it, f: { ...it.f, [k]: prev }, who: { ...it.who, [k]: prevWho } }))
+      setNotice(`Not saved: ${e.message}`)
+    }
   }
   const create = async (name, status) => {
     const values = {}, label = (board.labels.status || []).find(l => key(l) === key(status))
@@ -322,9 +361,10 @@ function Hub() {
     if (team) values[board.ids['development team']] = { labels: [team] }
     const own = mine && me && board.ids.assignee  // in Me mode a new card is mine, or it would vanish from the view at once
     if (own) values[own] = { personsAndTeams: [{ id: Number(me.id), kind: 'person' }] }
+    if (entry?.sprint && board.ids.sprints) values[board.ids.sprints] = { item_ids: [Number(entry.sprint.id)] }  // a card added inside a sprint stays in it
     try {
       const made = (await api('create', { board: board.id, group: board.group, name, values: JSON.stringify(values) })).create_item
-      setBoard(b => remember({ ...b, items: [...b.items, { ...made, name, f: { status: label || '', 'development team': team || '', assignee: own ? me.name : '' }, subitems: [] }] }))
+      setBoard(b => remember({ ...b, items: [...b.items, { ...made, name, f: { status: label || '', 'development team': team || '', assignee: own ? me.name : '', sprints: entry?.sprint?.name || '' }, who: own ? { assignee: [{ id: String(me.id), kind: 'person' }] } : {}, subitems: [] }] }))
     } catch (e) { setNotice(`Not created: ${e.message}`) }
   }
   // how is 'archive' or 'delete'; monday keeps both restorable (archive / recycle bin)
@@ -334,12 +374,22 @@ function Hub() {
     try { await api(how, { item: item.id }) }
     catch (e) { setBoard(b => remember({ ...b, items: [...b.items, item] })); setNotice(`Not ${how}d: ${e.message}`) }
   }
-  // Puts a Sprint-Ready card in a sprint: its Sprints column then points to that sprint's item. Returns true once saved.
+  // Points a Sprint-Ready card at a sprint, or clears it when sprint is omitted. Returns true once saved.
   const plan = async (item, sprint) => {
     const prev = { sprints: item.f.sprints }
-    apply(item.id, { sprints: sprint.name })
-    try { await api('link', { board: board.id, item: item.id, col: board.ids.sprints, val: JSON.stringify({ item_ids: [Number(sprint.id)] }) }); return true }
-    catch (e) { apply(item.id, prev); setNotice(`Not added to the sprint: ${e.message}`) }
+    apply(item.id, { sprints: sprint?.name || '' })
+    try { await api('link', { board: board.id, item: item.id, col: board.ids.sprints, val: JSON.stringify({ item_ids: sprint ? [Number(sprint.id)] : [] }) }); return true }
+    catch (e) { apply(item.id, prev); setNotice(`Not ${sprint ? 'added to' : 'removed from'} the sprint: ${e.message}`) }
+  }
+  const addSprint = async (name, start, end) => {
+    const cols = sprintData?.sprints?.[0]?.columns || []
+    const idOf = t => cols.find(c => key(c.title) === t)?.id
+    if (!idOf('start date') || !idOf('end date')) { setNotice('The Sprints board has no Start date and End date columns.'); throw new Error('dates') }
+    const values = { [idOf('start date')]: { date: start }, [idOf('end date')]: { date: end } }
+    try {
+      await api('create', { board: SPRINTS, name, values: JSON.stringify(values) })
+      setSprintData(await loadSprints())
+    } catch (e) { setNotice(`Not created: ${e.message}`); throw e }
   }
   // Opens the card a connect-boards column points to, whichever board it is on.
   const openLinked = async itemId => {
@@ -352,24 +402,33 @@ function Hub() {
   const sub = {
     add: async (item, name, tag) => {
       try {
+        const subBoard = board.subBoard || item.subitems.find(s => s.board?.id)?.board?.id
+        let tagsId = board.ids.tags
+        if (tag && subBoard) tagsId = (await boardColumns(subBoard).catch(() => [])).find(c => key(c.title) === 'tags')?.id || tagsId
         const made = (await api('subtask', {
           item: item.id, name,
-          // shortcut: assumes the subitems board uses the parent's Tags column id (true for the migrated boards); look it up if monday refuses.
-          values: tag ? JSON.stringify({ [board.ids.tags]: tag }) : undefined,
+          values: tag && tagsId ? JSON.stringify({ [tagsId]: tag }) : undefined,
         })).create_subitem
         subs(item.id, list => [...list, made])
       } catch (e) { setNotice(`Not created: ${e.message}`) }
     },
-    // field is 'name' or a column title such as 'status'
-    edit: async (item, s, field, text) => {
+    // field is 'name' or a column title such as 'status'. val, when an array, is the people column's ids.
+    edit: async (item, s, field, text, val) => {
       const cv = s.column_values.find(c => key(c.column?.title || c.id) === field)
+      const people = Array.isArray(val)
       const prev = field === 'name' ? s.name : cv?.text || ''
-      if (text === prev) return
-      const put = v => subs(item.id, list => list.map(x => (x.id !== s.id ? x : field === 'name' ? { ...x, name: v }
-        : { ...x, column_values: x.column_values.map(c => (c.id === cv?.id ? { ...c, text: v } : c)) })))
-      put(text)
-      try { await api('set', { board: s.board?.id, item: s.id, col: field === 'name' ? 'name' : cv?.id || field, val: text }) }
-      catch (e) { put(prev); setNotice(`Not saved: ${e.message}`) }
+      if (!people && text === prev) return
+      const put = (v, who) => subs(item.id, list => list.map(x => {
+        if (x.id !== s.id) return x
+        if (field === 'name') return { ...x, name: v }
+        return { ...x, column_values: x.column_values.map(c => (c.id === cv?.id ? { ...c, text: v, ...(who ? { persons_and_teams: who } : {}) } : c)) }
+      }))
+      const who = people ? val.map(p => ({ id: Number(p.id), kind: p.kind || 'person' })) : null
+      put(text, who)
+      try {
+        if (people) await api('link', { board: s.board?.id, item: s.id, col: cv?.id, val: JSON.stringify({ personsAndTeams: val }) })
+        else await api('set', { board: s.board?.id, item: s.id, col: field === 'name' ? 'name' : cv?.id || field, val: text })
+      } catch (e) { put(prev, cv?.persons_and_teams); setNotice(`Not saved: ${e.message}`) }
     },
     remove: async (item, s) => {
       subs(item.id, list => list.filter(x => x.id !== s.id))
@@ -416,6 +475,7 @@ function Hub() {
           {nav.folders.map(f => [f, [...(f.name === 'Sprints' ? views : []), ...boards.filter(b => b.board_folder_id === f.id)]]).filter(x => x[1].length)
             .map(([f, list]) => <Folder key={f.id} name={f.name} boards={list} current={id} pins={pins} onPin={pin} to={home} />)}
           {boards.filter(b => !b.board_folder_id).map(b => <BoardLink key={b.id} board={b} current={id} pinned={pins.includes(b.id)} onPin={pin} to={home} />)}
+          {sprintData?.sprints?.[0] && <NewSprint onCreate={addSprint} />}
         </>}
         <button onClick={() => saveKey('')} title="Removes your monday API key from this browser"
           className="mt-4 w-full rounded-md px-2 py-1.5 text-left text-dim hover:bg-raise hover:text-ink">Sign out</button>
@@ -455,13 +515,13 @@ function Hub() {
                     {teams.map(t => <option key={t}>{t}</option>)}
                   </select>
                 )}
-                {entry && <ViewFilters view={entry} columns={viewColumns} off={off} onToggle={toggleRow} />}
+                {entry && <ViewFilters view={entry} columns={viewColumns} off={off} onToggle={toggleRow} names={names} />}
                 <PeopleFilter people={people} picked={shown} onToggle={n => pick(picked.includes(n) ? picked.filter(x => x !== n) : [...picked, n])} />
                 {me && (
                   <button onClick={flipMine} aria-pressed={mine} title={mine ? 'Me mode is on: only cards assigned to you, or with a subtask you own. Click to show everyone’s.' : 'Me mode: show only your cards, on every board'}
                     className={`rounded-lg border px-2.5 py-1.5 font-medium ${mine ? 'border-accent bg-accent text-white' : 'border-line bg-panel text-dim hover:text-ink'}`}>Me</button>
                 )}
-                <input type="search" value={q} onChange={e => setQ(e.target.value)} placeholder="Search tasks or assignees" aria-label="Search tasks"
+                <input type="search" value={q} onChange={e => setQ(e.target.value)} placeholder="Search name, tag, description" aria-label="Search tasks"
                   className="w-64 rounded-lg border border-line bg-panel px-3 py-1.5 outline-none focus:border-accent" />
               </div>
             </div>
@@ -475,7 +535,7 @@ function Hub() {
       </main>
 
       <AnimatePresence>
-        {openItem && <TaskPanel key={openItem.id} board={board} item={openItem} onChange={change} onRemove={remove} sub={sub} sprints={sprints} onPlan={plan} onOpenLinked={openLinked} onClose={() => setOpenId(null)} />}
+        {openItem && <TaskPanel key={openItem.id} board={board} item={openItem} me={me} names={names} onChange={change} onRemove={remove} sub={sub} sprints={sprints} onPlan={plan} onOpenLinked={openLinked} onClose={() => setOpenId(null)} />}
       </AnimatePresence>
       {notice && (
         <p role="alert" className="fixed bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-rose-500/50 bg-panel px-4 py-2 text-danger shadow-xl">

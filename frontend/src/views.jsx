@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { animate, AnimatePresence, motion } from 'motion/react'
 import { Bar, BarChart, Cell, LabelList, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis } from 'recharts'
 import { byAssignee, byStatus, FINDING, opsParts, subField, hashColor, isDone, key, listGroups, points, stats, statusColor } from './logic.js'
@@ -63,7 +63,7 @@ function Group({ status, rows, today, onOpen, onCreate }) {
 export function ListView({ items, today, onOpen, onCreate }) {
   const s = stats(items, today)
   const cards = [
-    ['Backlog', `${s.total} tasks added`, '#8b5cf6'],
+    ['Not started', `${s.notStarted} not started`, '#8b5cf6'],
     ['Assigned', `${s.total ? Math.round(s.assigned / s.total * 100) : 0}% assigned`, '#22d3ee'],
     ['Effort', `${s.notEstimated} tasks missing effort`, '#f5a524'],
   ]
@@ -85,16 +85,23 @@ export function ListView({ items, today, onOpen, onCreate }) {
 
 // ---------- board ----------
 
-// shortcut: native drag and drop, so no touch dragging and Firefox may not drag a button; the status menu in the task panel always works.
+// The card is a div, not a button: Firefox will not start a drag from a button. A sideways touch drops the card on the column under the finger.
 export function BoardView({ items, today, onOpen, onChange, onCreate }) {
   const many = items.length > 300  // skip entrance animations on huge boards
   const [fold, setFold] = useState({})  // columns folded or opened by hand; untouched ones fold to a narrow strip only while empty
   const [over, setOver] = useState(null)  // the column a card is dragged over, lit in its own status colour
+  const touch = useRef(null)
+  const skipClick = useRef(false)  // a sideways swipe also fires a click; that click must not open the card
+  const dropOn = (it, x, y, from) => {
+    const col = document.elementFromPoint(x, y)?.closest('[data-col]')
+    if (col && col.dataset.col !== from) onChange(it, 'status', col.dataset.label || '')
+  }
   return (
     <div className="mt-4 flex items-start gap-3 overflow-x-auto pb-4">
       {byStatus(items, true).map(([status, cards]) => {
         const c = statusColor(status), k = key(status), folded = fold[k] ?? cards.length === 0, hot = over === k
         const drop = {
+          'data-col': k, 'data-label': status || '',
           onDragOver: e => { e.preventDefault(); if (e.dataTransfer.types.includes('text/plain')) setOver(k) },
           onDragLeave: e => { if (!e.currentTarget.contains(e.relatedTarget)) setOver(null) },  // leaving for a card inside the column is not leaving
           onDrop: e => { setOver(null); const it = items.find(x => x.id === e.dataTransfer.getData('text/plain')); if (it) onChange(it, 'status', status) },
@@ -117,11 +124,22 @@ export function BoardView({ items, today, onOpen, onChange, onCreate }) {
             <h3 className="mb-2 flex items-center gap-2 px-1"><Pill status={status} /><span className="text-xs text-dim">{cards.length}</span>
               <button onClick={toggle} aria-expanded title="Collapse column" className="ml-auto px-1 text-dim hover:text-ink">⇤</button></h3>
             {cards.map((it, i) => (
-              <div key={it.id} draggable onDragStart={e => e.dataTransfer.setData('text/plain', it.id)} onDragEnd={() => setOver(null)} className="group relative mb-2">
-              <motion.button onClick={() => onOpen(it.id)}
+              <div key={it.id} draggable onDragStart={e => e.dataTransfer.setData('text/plain', it.id)} onDragEnd={() => setOver(null)}
+                onTouchStart={e => { const t = e.changedTouches[0]; touch.current = { id: it.id, x: t.clientX, y: t.clientY } }}
+                onTouchEnd={e => {
+                  const start = touch.current, t = e.changedTouches[0]
+                  touch.current = null
+                  if (!start || start.id !== it.id) return
+                  const dx = t.clientX - start.x, dy = t.clientY - start.y
+                  if (Math.abs(dx) < 40 || Math.abs(dx) < Math.abs(dy)) return  // a vertical scroll is not a move between columns
+                  skipClick.current = true
+                  dropOn(it, t.clientX, t.clientY, k)
+                }} className="group relative mb-2">
+              <motion.div role="button" tabIndex={0} onClick={() => { if (skipClick.current) { skipClick.current = false; return } onOpen(it.id) }}
+                onKeyDown={e => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onOpen(it.id))}
                 initial={many ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0, transition: { delay: Math.min(i, 10) * 0.03 } }}
                 whileHover={{ y: -3, scale: 1.01 }} whileTap={{ scale: 0.98 }}
-                className="grid w-full gap-2 rounded-lg border border-line bg-panel/90 p-3 text-left shadow-md shadow-black/15 hover:border-accent/60">
+                className="grid w-full cursor-pointer gap-2 rounded-lg border border-line bg-panel/90 p-3 text-left shadow-md shadow-black/15 hover:border-accent/60">
                 <span className="font-semibold leading-snug">{it.name}</span>
                 <span className="flex flex-wrap items-center gap-2 text-xs">
                   <Avatars names={it.f.assignee} /><Due item={it} today={today} /><Flag priority={it.f.priority} />
@@ -130,7 +148,7 @@ export function BoardView({ items, today, onOpen, onChange, onCreate }) {
                 {(it.f.tags || it.subitems.length > 0) && (
                   <span className="flex flex-wrap items-center gap-1.5"><Tags text={it.f.tags} /><Subtasks item={it} /></span>
                 )}
-              </motion.button>
+              </motion.div>
               <span className="absolute right-1.5 top-1.5 hidden gap-1 group-focus-within:flex group-hover:flex">
                 <Copy text={it.id} label="ID" title={`Copy the card id ${it.id}`} className={COPY} />
                 {it.url && <Copy text={it.url} label="Link" title="Copy the card's monday link" className={COPY} />}
@@ -192,7 +210,7 @@ export function ReportView({ items, today }) {
           </motion.div>
         ))}
       </div>
-      <Panel title="Sprint Burndown">
+      <Panel title="Points completed">
         <div className="h-2.5 overflow-hidden rounded-full bg-raise">
           <motion.div className="h-full rounded-full bg-linear-to-r from-accent to-accent2"
             initial={{ width: 0 }} animate={{ width: `${s.points ? donePoints / s.points * 100 : 0}%` }} transition={{ duration: 0.9, ease: 'easeOut' }} />

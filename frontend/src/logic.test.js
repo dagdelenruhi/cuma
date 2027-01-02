@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { defaultOff, groupKey, groupText, offRows, switchable, viewQuery, statusChoices, movePin, pinnedBoards, togglePin, assignees, filterItems, cardLink, cardPrompt, byAssignee, byStatus, labelOptions, linkTarget, looksLikeMarkdown, sprintViews, opsParts, listGroups, normalize, sprintDates, sprintState, stats, statusRank, STATUS_ORDER } from './logic.js'
+import { defaultOff, groupKey, groupText, historyText, offRows, switchable, viewQuery, statusChoices, movePin, pinnedBoards, togglePin, assignees, filterItems, cardLink, cardPrompt, byAssignee, byStatus, labelOptions, linkTarget, looksLikeMarkdown, sprintViews, opsParts, listGroups, normalize, sprintDates, sprintState, stats, statusRank, STATUS_ORDER } from './logic.js'
 
 const item = (status, extra = {}) => ({ f: { status, assignee: '', 'sprint points': '', 'due date': '', ...extra } })
 
@@ -10,6 +10,9 @@ test('sprint dates and state come from the board name', () => {
   assert.equal(sprintDates('Roadmap 2026', 2026), null)
   assert.equal(sprintState(d, new Date(2026, 10, 20)), 'In progress')
   assert.equal(sprintState(d, new Date(2026, 11, 1)), 'Done')
+  const cross = sprintDates('Sprint (16/12 - 5/1)', 2027, new Date(2027, 0, 2))
+  assert.deepEqual([cross.start.getFullYear(), cross.start.getMonth(), cross.end.getFullYear(), cross.end.getDate()], [2026, 11, 2027, 5])
+  assert.equal(sprintState(cross, new Date(2027, 0, 2)), 'In progress')
 })
 
 test('stats count started, overdue, completed and estimated work', () => {
@@ -140,6 +143,7 @@ test('a sprint view leaves out its Status conditions by default, and its other c
   assert.equal(groupText(team, columns, nw.sprint), 'Development Team is Nights Watch')
   assert.equal(groupText(sprint, columns, nw.sprint), 'Sprints is Sprint 16')
   assert.equal(groupText(notAnn, columns, nw.sprint), 'Assignee is not 1 person')
+  assert.equal(groupText(notAnn, columns, nw.sprint, { 1: 'Ann' }), 'Assignee is not Ann')
   assert.equal(groupText(group('gone', [3]), columns, nw.sprint), 'gone is 3')
 })
 
@@ -169,6 +173,11 @@ test('filters: team, any of the picked people, Me mode with subtask owners, and 
   assert.equal(names({ me: 'Tugay', people: ['Ruhi'] }), 'c')
   assert.equal(names({ me: 'Tugay', team: 'Nights Watch' }), 'b')
   assert.equal(names({ q: 'ruh' }), 'c')
+  const described = card('e', 'Ann', 'Other', [])
+  described.f.description = 'Fix the login form'
+  described.subitems = [{ name: 'Write the SQL' }]
+  assert.deepEqual(filterItems([...items, described], { q: 'login form' }).map(it => it.name), ['e'])
+  assert.deepEqual(filterItems([...items, described], { q: 'sql' }).map(it => it.name), ['e'])
   assert.deepEqual(assignees(items, 'Tugay'), [{ name: 'Tugay', count: 1 }, { name: 'Kamil', count: 1 }, { name: 'Ruhi', count: 1 }, { name: 'Taner', count: 1 }])
 })
 
@@ -180,6 +189,28 @@ test('pinned boards keep the order they were dragged into and forget deleted boa
   assert.deepEqual(movePin(['a', 'b', 'c'], 'a', 'b'), ['b', 'a', 'c'])
   assert.deepEqual(movePin(['a', 'b'], 'x', 'a'), ['a', 'b'])
   assert.deepEqual(pinnedBoards(['2', 'gone', '1'], [{ id: '1' }, { id: '2' }]), [{ id: '2' }, { id: '1' }])
+})
+
+test('normalize keeps column types, the subtask board and people ids', () => {
+  const board = { id: '1', name: 'B', columns: [
+    { id: 'a', title: 'Assignee', type: 'people' },
+    { id: 'd', title: 'Development Team', type: 'dropdown', settings_str: '{"labels":[{"id":1,"name":"Nights Watch"}]}' },
+    { id: 'sub', title: 'Subitems', type: 'subtasks', settings_str: '{"boardIds":[99]}' },
+  ] }
+  const raw = [{ id: '7', name: 'Card', group: { title: 'Sprint' }, column_values: [
+    { id: 'a', text: 'Ann, Ann', persons_and_teams: [{ id: 1, kind: 'person' }, { id: 2, kind: 'team' }] },
+  ] }]
+  const b = normalize(board, raw)
+  assert.equal(b.types.assignee, 'people')
+  assert.deepEqual(b.labels['development team'], ['Nights Watch'])
+  assert.equal(b.subBoard, '99')
+  assert.deepEqual(b.items[0].who.assignee, [{ id: '1', kind: 'person' }, { id: '2', kind: 'team' }])
+})
+
+test('a column-history line names the person and the column', () => {
+  const line = historyText({ user_id: '4', event: 'update_column_value', data: JSON.stringify({ column_title: 'Status', value: { label: { text: 'Done' } } }) }, { 4: 'Ann' })
+  assert.equal(line, 'Ann changed Status to Done')
+  assert.equal(historyText({ user_id: '9', event: 'create_pulse', data: '{}' }, {}), 'Someone created the card')
 })
 
 test('status choices come by column title in the order monday lists them', () => {
