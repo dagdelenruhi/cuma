@@ -3,8 +3,8 @@ import { motion } from 'motion/react'
 import { EditorContent, useEditor } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import { Markdown } from '@tiptap/markdown'
-import { api } from './api.js'
-import { cardLink, cardPrompt, FINDING, isDone, key, labelOptions, looksLikeMarkdown, OPS, opsParts, subField, PRIORITY_COLOR, safeUrl, split, statusColor, STATUS_ORDER, statusChoices } from './logic.js'
+import { api, boardColumns, loadPeople } from './api.js'
+import { cardLink, cardPrompt, FINDING, historyText, isDone, key, labelOptions, looksLikeMarkdown, OPS, opsParts, subField, PRIORITY_COLOR, safeUrl, split, statusColor, STATUS_ORDER, statusChoices } from './logic.js'
 import { AddTask, Avatars, Copy, Flag, Pill, Tags } from './ui.jsx'
 
 const EXTRA = ['type', 'product module', 'release status', 'development team', 'epic', 'product manager', 'target quarter', 'company id', 'ready for qa date']
@@ -23,22 +23,24 @@ function Choice({ label, value, options, onChange, className = '' }) {
   )
 }
 
-// shortcut: people are matched by name and teams cannot be assigned; read ids from the people column if names ever collide.
-function People({ value, onPick }) {
+// Matched by id, so two people with the same name stay apart. Teams are assigned the same way as people.
+function People({ value, picked = [], onPick }) {
   const [users, setUsers] = useState(null)
   const [q, setQ] = useState('')
-  const names = split(value)
   const box = useRef(null)
   useEffect(() => {
     const close = e => { if (box.current?.open && !box.current.contains(e.target)) box.current.open = false }
     document.addEventListener('pointerdown', close)
     return () => document.removeEventListener('pointerdown', close)
   }, [])
-  const load = e => e.target.open && !users && api('users').then(d => setUsers(d.users)).catch(() => setUsers([]))
+  const load = e => e.target.open && !users && loadPeople().then(setUsers).catch(() => setUsers([]))
+  const byId = picked.length > 0 || !value
+  const kindOf = p => (key(p.kind) === 'team' ? 'team' : 'person')  // monday may send "Person"
+  const selected = u => (byId ? picked.some(p => String(p.id) === String(u.id) && kindOf(p) === u.kind) : split(value).includes(u.name))
   const toggle = u => {
-    const next = names.includes(u.name) ? names.filter(n => n !== u.name) : [...names, u.name]
-    const picked = users.filter(x => next.includes(x.name))
-    onPick(picked.map(x => x.name).join(', '), picked.map(x => x.id).join(','))
+    const current = (users || []).filter(selected)
+    const next = selected(u) ? current.filter(x => !(String(x.id) === String(u.id) && x.kind === u.kind)) : [...current, u]
+    onPick(next.map(x => x.name).join(', '), next.map(x => ({ id: Number(x.id), kind: x.kind || 'person' })))
   }
   return (
     <details ref={box} onToggle={load} className="relative">
@@ -46,13 +48,15 @@ function People({ value, onPick }) {
         {value ? <><Avatars names={value} /><span className="truncate">{value}</span></> : <span className="text-dim">Assign</span>}
       </summary>
       <div className="absolute z-10 mt-1 w-64 rounded-lg border border-line bg-raise p-2 shadow-2xl">
-        <input type="search" value={q} onChange={e => setQ(e.target.value)} placeholder="Search people" aria-label="Search people" className={`${FIELD} mb-1 w-full`} />
+        <input type="search" value={q} onChange={e => setQ(e.target.value)} placeholder="Search people and teams" aria-label="Search people" className={`${FIELD} mb-1 w-full`} />
         <ul className="max-h-56 overflow-auto">
           {!users ? <li className="p-2 text-dim">Loading…</li> : users.filter(u => key(u.name).includes(key(q))).map(u => (
-            <li key={u.id}>
-              <button aria-pressed={names.includes(u.name)} onClick={() => toggle(u)}
+            <li key={u.kind + u.id}>
+              <button aria-pressed={selected(u)} onClick={() => toggle(u)}
                 className="flex w-full items-center gap-2 rounded px-2 py-1 text-left hover:bg-panel aria-pressed:text-accent2">
-                <Avatars names={u.name} /><span className="truncate">{u.name}</span>{names.includes(u.name) && <span className="ml-auto">✓</span>}
+                <Avatars names={u.name} /><span className="truncate">{u.name}</span>
+                {u.kind === 'team' && <span className="text-[10px] text-dim">team</span>}
+                {selected(u) && <span className="ml-auto">✓</span>}
               </button>
             </li>
           ))}
@@ -75,6 +79,7 @@ function SprintPicker({ item, sprints, onPlan }) {
   return (
     <span className="flex flex-wrap items-center gap-2">
       {item.f.sprints && <span>{item.f.sprints}</span>}
+      {item.f.sprints && <button type="button" onClick={() => onPlan(item, null)} className="text-xs text-dim hover:text-danger">Remove</button>}
       <select aria-label="Move to sprint" value={pick} onChange={e => setPick(e.target.value)} className={FIELD}>
         <option value="">{item.f.sprints ? 'Move to sprint…' : 'Add to sprint…'}</option>
         {sprints.filter(s => s.name !== item.f.sprints).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
@@ -135,6 +140,7 @@ const LIMIT = 2000  // monday's long text column keeps no more than this
 function Description({ text, onSave }) {
   const ed = useRef(null), base = useRef(null)  // base: the text as the editor first wrote it back, so only real edits are saved
   const [size, setSize] = useState(0)
+  const [, setTick] = useState(0)  // the toolbar follows the cursor
   const editor = useEditor({
     extensions: [StarterKit, Markdown],
     content: text || '', contentType: 'markdown',
@@ -147,6 +153,7 @@ function Description({ text, onSave }) {
       },
     },
     onCreate: ({ editor }) => { base.current = editor.getMarkdown().trim() },
+    onSelectionUpdate: () => setTick(n => n + 1),
     onBlur: ({ editor }) => {
       const md = editor.getMarkdown().trim()
       if (md === base.current) return
@@ -155,8 +162,20 @@ function Description({ text, onSave }) {
     },
   })
   ed.current = editor
+  const mark = (label, run, on) => (
+    <button type="button" onMouseDown={e => e.preventDefault()} onClick={run} aria-pressed={on}
+      className={`rounded px-1.5 py-0.5 text-xs ${on ? 'bg-accent text-white' : 'text-dim hover:bg-raise hover:text-ink'}`}>{label}</button>
+  )
   return (
     <>
+      {editor && (
+        <div className="mb-1 flex gap-1" role="toolbar" aria-label="Description formatting">
+          {mark('B', () => editor.chain().focus().toggleBold().run(), editor.isActive('bold'))}
+          {mark('I', () => editor.chain().focus().toggleItalic().run(), editor.isActive('italic'))}
+          {mark('List', () => editor.chain().focus().toggleBulletList().run(), editor.isActive('bulletList'))}
+          {mark('Code', () => editor.chain().focus().toggleCode().run(), editor.isActive('code'))}
+        </div>
+      )}
       <Clamp className="md -mx-1 rounded px-1 leading-relaxed text-ink/85 hover:bg-raise/60 focus-within:bg-raise"><EditorContent editor={editor} /></Clamp>
       {size > LIMIT && <p role="alert" className="mt-1 text-xs text-danger">Not saved: {size} characters, monday keeps at most {LIMIT}. Shorten it and click outside.</p>}
     </>
@@ -165,10 +184,12 @@ function Description({ text, onSave }) {
 
 // Files attached to a card or a comment: pictures as thumbnails that open large over the page, other files by name in a new tab.
 const IMAGE = ['.png', '.jpg', '.jpeg', '.gif', '.webp']
-function Files({ assets }) {
+function Files({ assets, onRefresh }) {
   const [shown, setShown] = useState(null)
+  const tried = useRef(false)  // a public link dies after about an hour; one refetch gets a fresh one
   const box = 'block overflow-hidden rounded-lg border border-line bg-panel hover:border-accent'
   const images = assets.filter(a => safeUrl(a.public_url) && IMAGE.includes(key(a.file_extension)))
+  const stale = () => { if (!tried.current) { tried.current = true; onRefresh?.() } }
   return (
     <>
       <ul className="flex flex-wrap gap-2">
@@ -176,7 +197,7 @@ function Files({ assets }) {
           <li key={a.id}>
             {IMAGE.includes(key(a.file_extension))
               ? <button type="button" onClick={() => setShown(images.indexOf(a))} title={a.name} className={`${box} cursor-zoom-in`}>
-                  <img src={a.public_url} alt={a.name} loading="lazy" className="h-28 max-w-56 object-cover" />
+                  <img src={a.public_url} alt={a.name} loading="lazy" onError={stale} className="h-28 max-w-56 object-cover" />
                 </button>
               : <a href={a.public_url} target="_blank" rel="noopener noreferrer" title={a.name} className={box}>
                   <span className="block max-w-56 truncate px-2.5 py-1.5 text-xs">📎 {a.name}</span>
@@ -229,33 +250,38 @@ function Viewer({ images, at, onMove, onClose }) {
   )
 }
 
-// Subtasks live on a board of their own, whose Status column has its own labels. They are read once per board.
-const choices = {}
-function useStatuses(boardId) {
-  const [list, setList] = useState([])
+// Subtasks live on a board of their own. Its columns are read once per board.
+function useColumns(boardId) {
+  const [cols, setCols] = useState([])
   useEffect(() => {
     if (!boardId) return
     let live = true
-    const load = choices[boardId] ||= api('labels', { id: boardId }).then(d => statusChoices(d.boards[0]?.columns || []).status || [])
-      .catch(() => { delete choices[boardId]; return [] })  // without the labels the row still shows its status, as text
-    load.then(l => live && setList(l))
+    boardColumns(boardId).then(c => live && setCols(c)).catch(() => live && setCols([]))
     return () => { live = false }
   }, [boardId])
-  return list
+  return cols
 }
 
 function SubRow({ sub, onEdit, onDelete }) {
   const status = subField(sub, 'status'), done = isDone(status)
-  const statuses = useStatuses(sub.board?.id)
+  const cols = useColumns(sub.board?.id)
+  const statuses = statusChoices(cols.filter(c => c.type === 'status')).status || []
+  const priorities = statusChoices(cols.filter(c => c.type === 'status' && key(c.title) === 'priority')).priority || []
+  const col = title => sub.column_values.find(c => key(c.column?.title || c.id) === title)
   const rename = e => { const v = e.target.value.trim(); if (v) onEdit(sub, 'name', v); else e.target.value = sub.name }
   const desc = subField(sub, 'description'), owner = subField(sub, 'owner'), tags = subField(sub, 'tags')
   const [open, setOpen] = useState(!!desc)  // rows that carry a description start open, so the detail is not missed
+  const check = e => {
+    if (!statuses.length) return  // the subtask board's labels are not in yet; do not guess a status name
+    const next = e.target.checked ? statuses.find(isDone) : statuses.find(s => !isDone(s))
+    if (next) onEdit(sub, 'status', next)  // unchecking returns the first status that is not done, rather than wiping it
+  }
   return (
     <li className="rounded-lg border border-line px-2 py-1.5">
       <div className="flex items-center gap-2">
         <button onClick={() => setOpen(!open)} aria-expanded={open} aria-label={`Details of ${sub.name}`} title="Details"
           className={`w-3 flex-none transition-transform ${open ? 'rotate-90' : ''} ${desc ? 'text-ink' : 'text-dim'}`}>▸</button>
-        <input type="checkbox" checked={done} onChange={e => onEdit(sub, 'status', e.target.checked ? statuses.find(isDone) || 'Done' : '')} aria-label={`Done: ${sub.name}`} className="accent-emerald-500" />
+        <input type="checkbox" checked={done} onChange={check} aria-label={`Done: ${sub.name}`} className="accent-emerald-500" />
         <input key={sub.name} defaultValue={sub.name} title={sub.name} aria-label="Name" onBlur={rename} onKeyDown={e => e.key === 'Enter' && e.target.blur()}
           className={`min-w-0 flex-1 rounded bg-transparent px-1 outline-none focus:bg-raise ${done ? 'text-dim line-through' : ''}`} />
         {statuses.length > 0
@@ -266,10 +292,16 @@ function SubRow({ sub, onEdit, onDelete }) {
       </div>
       {open && (
         <div className="ml-5 mt-1.5 border-t border-line pt-1.5">
-          {(owner || tags || subField(sub, 'priority')) && (
-            <p className="mb-1 flex flex-wrap items-center gap-2 text-xs text-dim">
-              {owner && <><Avatars names={owner} /><span>{owner}</span></>}<Flag priority={subField(sub, 'priority')} /><Tags text={tags} />
-            </p>
+          {(col('owner') || col('priority') || col('tags')) && (
+            <div className="mb-1 flex flex-wrap items-center gap-2 text-xs">
+              {col('owner') && (col('owner').type === 'people'
+                ? <People value={owner} picked={col('owner').persons_and_teams || []} onPick={(names, ids) => onEdit(sub, 'owner', names, ids)} />
+                : <input aria-label="Owner" key={owner} defaultValue={owner} placeholder="Owner" onBlur={e => onEdit(sub, 'owner', e.target.value.trim())} className={`${FIELD} w-36 py-0.5`} />)}
+              {col('priority') && (priorities.length
+                ? <Choice label="Priority" value={subField(sub, 'priority')} options={priorities} onChange={v => onEdit(sub, 'priority', v)} className="max-w-32 py-0.5 text-xs" />
+                : <input aria-label="Priority" key={subField(sub, 'priority')} defaultValue={subField(sub, 'priority')} placeholder="Priority" onBlur={e => onEdit(sub, 'priority', e.target.value.trim())} className={`${FIELD} w-28 py-0.5`} />)}
+              {col('tags') && <input aria-label="Tags" key={tags} defaultValue={tags} placeholder="Tags" onBlur={e => onEdit(sub, 'tags', e.target.value.trim())} className={`${FIELD} min-w-0 flex-1 py-0.5`} />}
+            </div>
           )}
           <Description text={desc} onSave={md => onEdit(sub, 'description', md)} />
         </div>
@@ -291,19 +323,43 @@ function SubList({ title, big, subs, label, item, tag, sub }) {
   )
 }
 
-export function TaskPanel({ board, item, onChange, onRemove, sub, sprints, onPlan, onOpenLinked, onClose }) {
+const READONLY = new Set(['formula', 'mirror', 'lookup', 'dependency', 'board_relation', 'file', 'subtasks', 'button', 'item_id', 'creation_log', 'last_updated', 'auto_number', 'progress', 'time_tracking', 'doc', 'direct_doc'])
+
+export function TaskPanel({ board, item, me, names = {}, onChange, onRemove, sub, sprints, onPlan, onOpenLinked, onClose }) {
   const [updates, setUpdates] = useState(null)
   const [files, setFiles] = useState([])  // what is attached to the card itself; a comment's files come with the comment
+  const [more, setMore] = useState(false)  // another page of comments is waiting
+  const [history, setHistory] = useState([])
   const [error, setError] = useState('')
   const [draft, setDraft] = useState('')
+  const [mentions, setMentions] = useState([])
+  const [mentionQ, setMentionQ] = useState('')
+  const [directory, setDirectory] = useState(null)
   const [sending, setSending] = useState('')  // 'busy', or why the comment was not sent
+  const [editing, setEditing] = useState(null)  // update id being rewritten
   const f = item.f
+  const page = useRef(1)
 
+  const take = (d, replace) => {
+    const ups = d.items[0]?.updates || []
+    setUpdates(u => {
+      const prev = replace ? [] : (u || [])
+      return [...prev, ...ups.filter(x => !prev.some(y => y.id === x.id))]
+    })
+    if (replace) setFiles(d.items[0]?.assets || [])
+    setMore(ups.length === 25)
+  }
   useEffect(() => {
     let live = true
-    api('item', { id: item.id }).then(d => { if (live) { setUpdates(d.items[0]?.updates || []); setFiles(d.items[0]?.assets || []) } }).catch(e => live && setError(e.message))
+    page.current = 1
+    api('item', { id: item.id, page: 1 }).then(d => live && take(d, true)).catch(e => live && setError(e.message))
+    api('history', { board: [board.id], item: [item.id] }).then(d => {
+      if (!live) return
+      const skip = /update|like|subscription|asset|watcher/
+      setHistory((d.boards?.[0]?.activity_logs || []).filter(l => !skip.test(l.event || '')))
+    }).catch(() => live && setHistory([]))
     return () => { live = false }
-  }, [item.id])
+  }, [item.id, board.id])
 
   useEffect(() => {
     // Esc inside a text box leaves the box (which saves it) instead of closing the card and losing the text
@@ -318,14 +374,49 @@ export function TaskPanel({ board, item, onChange, onRemove, sub, sprints, onPla
     onKeyDown={e => e.key === 'Enter' && e.target.blur()} {...props} />
   const num = (k, label) => typed(k, label, { type: 'number', min: 0, step: 0.5, className: `${FIELD} w-20` })
   const date = (k, label) => <input type="date" aria-label={label} value={(f[k] || '').slice(0, 10)} onChange={e => set(k)(e.target.value)} className={FIELD} />
+  const refreshFiles = () => api('item', { id: item.id, page: 1 }).then(d => setFiles(d.items[0]?.assets || [])).catch(() => {})
   const send = async e => {
     e.preventDefault()
-    if (!draft.trim()) return
+    const body = draft.trim()
+    if (!body) return
+    const used = mentions.filter(m => body.includes('@' + m.name))
     setSending('busy')
     try {
-      const made = (await api('comment', { item: item.id, body: draft.trim() })).create_update
-      setUpdates(u => [made, ...(u || [])]); setDraft(''); setSending('')
+      const made = (await api(used.length ? 'commentMention' : 'comment', { item: item.id, body, mentions: used })).create_update
+      setUpdates(u => [made, ...(u || [])]); setDraft(''); setMentions([]); setSending('')
     } catch (err) { setSending(err.message) }
+  }
+  const saveEdit = async (u, body) => {
+    const text = body.trim()
+    if (!text || text === u.text_body) return setEditing(null)
+    try {
+      const made = (await api('editComment', { id: u.id, body: text })).edit_update
+      setUpdates(list => list.map(x => (x.id === u.id ? { ...x, text_body: made.text_body } : x)))
+      setEditing(null)
+    } catch (err) { setError(err.message) }
+  }
+  const deleteComment = async u => {
+    const prev = updates
+    setUpdates(list => list.filter(x => x.id !== u.id))
+    try { await api('deleteComment', { id: u.id }) }
+    catch (err) { setUpdates(prev); setError(err.message) }
+  }
+  const mention = person => {
+    setDraft(d => `${d}${d && !d.endsWith(' ') ? ' ' : ''}@${person.name} `)
+    setMentions(m => m.some(x => x.id === person.id && x.kind === person.kind) ? m : [...m, person])
+    setMentionQ('')
+  }
+  const mine = u => me && (String(u.creator?.id) === String(me.id) || u.creator?.name === me.name)
+  const fieldValue = k => {
+    const type = board.types?.[k]
+    if (!board.ids[k] || READONLY.has(type)) return f[k]
+    if (type === 'status' || type === 'dropdown' || type === 'color') return <Choice label={board.titles[k]} value={f[k]} options={board.labels[k] || []} onChange={set(k)} />
+    if (type === 'date') return date(k, board.titles[k])
+    if (type === 'numbers' || type === 'numeric') return num(k, board.titles[k])
+    if (type === 'people') return <People value={f[k]} picked={item.who?.[k] || []} onPick={(n, ids) => onChange(item, k, n, ids)} />
+    if (type === 'long_text') return <Description text={f[k]} onSave={set(k)} />
+    if (type === 'text' || type === 'tag' || type === 'tags' || type === 'name') return typed(k, board.titles[k], { className: `${FIELD} w-full` })
+    return f[k]
   }
 
   const parts = opsParts(item.subitems)
@@ -354,7 +445,7 @@ export function TaskPanel({ board, item, onChange, onRemove, sub, sprints, onPla
               ? <span className="flex items-center gap-2"><span className="size-2.5 flex-none rounded-full" style={{ background: statusColor(f.status) }} /><Choice label="Status" value={f.status} options={labelOptions(board, 'status', STATUS_ORDER)} onChange={set('status')} /></span>
               : <Pill status={f.status} />}</Row>
             <Row label="Assignees">{board.ids.assignee
-              ? <People value={f.assignee} onPick={(names, ids) => onChange(item, 'assignee', names, ids)} />
+              ? <People value={f.assignee} picked={item.who?.assignee || []} onPick={(names, ids) => onChange(item, 'assignee', names, ids)} />
               : f.assignee}</Row>
             <Row label="Dates" wide>{board.ids['start date'] && board.ids['due date']
               ? <span className="flex flex-wrap items-center gap-2">{date('start date', 'Start date')}<span className="text-dim">→</span>{date('due date', 'Due date')}</span>
@@ -369,39 +460,88 @@ export function TaskPanel({ board, item, onChange, onRemove, sub, sprints, onPla
               ? typed('tags', 'Tags', { placeholder: 'Comma separated, e.g. backend, api', className: `${FIELD} w-full` })
               : f.tags && <span className="flex flex-wrap gap-1"><Tags text={f.tags} /></span>}</Row>
             {board.ids.sprints && <Row label="Sprint" wide><SprintPicker item={item} sprints={sprints} onPlan={onPlan} /></Row>}
-            {Object.entries(item.links || {}).map(([k, ids]) => (
-              <Row key={k} label={board.titles[k] || k} wide>
-                <button onClick={() => onOpenLinked(ids[0])} title="Open the linked card" className="text-left underline decoration-dim underline-offset-2 hover:text-accent2">{f[k] || 'Open'}</button>
-              </Row>
-            ))}
+            {Object.entries(item.links || {}).map(([k, ids]) => {
+              const parts = String(f[k] || '').split(',').map(s => s.trim())
+              const named = ids.length === parts.length && parts.every(Boolean)
+              return (
+                <Row key={k} label={board.titles[k] || k} wide>
+                  <span className="flex flex-wrap gap-x-3 gap-y-1">
+                    {ids.map((id, i) => (
+                      <button key={id} onClick={() => onOpenLinked(id)} title={`Open card ${id}`} className="text-left underline decoration-dim underline-offset-2 hover:text-accent2">
+                        {named ? parts[i] : (ids.length === 1 ? (f[k] || 'Open') : `#${id}`)}
+                      </button>
+                    ))}
+                  </span>
+                </Row>
+              )
+            })}
           </dl>
           <h3 className="mb-2 mt-7 font-semibold">Description</h3>
           {board.ids.description
             ? <Description text={f.description} onSave={set('description')} />
             : <p className="whitespace-pre-wrap break-words leading-relaxed text-ink/85">{f.description || 'No description.'}</p>}
-          {files.length > 0 && <><h3 className="mb-2 mt-7 font-semibold">Attachments · {files.length}</h3><Files assets={files} /></>}
+          {files.length > 0 && <><h3 className="mb-2 mt-7 font-semibold">Attachments · {files.length}</h3><Files assets={files} onRefresh={refreshFiles} /></>}
           <h3 className="mb-2 mt-7 font-semibold">Fields</h3>
           <dl className="grid grid-cols-[160px_1fr] gap-x-3 gap-y-2.5 rounded-xl border border-line bg-panel/60 p-4">
-            {EXTRA.filter(k => k in board.titles).map(k => <Row key={k} label={board.titles[k]}>{f[k]}</Row>)}
+            {EXTRA.filter(k => k in board.titles).map(k => <Row key={k} label={board.titles[k]}>{fieldValue(k)}</Row>)}
           </dl>
           <SubList title="Subtasks" big subs={parts.rest} label="Add subtask" item={item} sub={sub} />
           <h3 className="mt-7 font-semibold">Activity</h3>
           <form onSubmit={send} className="mt-3 grid gap-2">
-            <textarea value={draft} onChange={e => setDraft(e.target.value)} rows={3} placeholder="Write a comment" aria-label="Comment" className={FIELD} />
+            <textarea value={draft} onChange={e => setDraft(e.target.value)} rows={3} placeholder="Write a comment. Use Mention to notify someone." aria-label="Comment" className={FIELD} />
             {sending && sending !== 'busy' && <p role="alert" className="text-xs text-danger">{sending}</p>}
-            <button disabled={sending === 'busy' || !draft.trim()} className="justify-self-end rounded-md bg-accent px-3 py-1 font-medium text-white disabled:opacity-40">Comment</button>
+            <div className="flex items-start justify-between gap-2">
+              <details onToggle={e => e.target.open && !directory && loadPeople().then(setDirectory).catch(() => setDirectory([]))} className="relative">
+                <summary className="cursor-pointer list-none rounded px-1.5 py-1 text-xs text-dim hover:text-ink">Mention</summary>
+                <div className="absolute z-10 mt-1 w-56 rounded-lg border border-line bg-raise p-2 shadow-2xl">
+                  <input type="search" value={mentionQ} onChange={e => setMentionQ(e.target.value)} placeholder="Name" aria-label="Find someone to mention" className={`${FIELD} mb-1 w-full`} />
+                  <ul className="max-h-48 overflow-auto">
+                    {(directory || []).filter(p => key(p.name).includes(key(mentionQ))).slice(0, 8).map(p => (
+                      <li key={p.kind + p.id}><button type="button" onClick={() => mention(p)} className="block w-full truncate rounded px-2 py-1 text-left hover:bg-panel">{p.name}{p.kind === 'team' ? ' (team)' : ''}</button></li>
+                    ))}
+                    {directory && directory.length === 0 && <li className="p-2 text-xs text-dim">No people found.</li>}
+                  </ul>
+                </div>
+              </details>
+              <button disabled={sending === 'busy' || !draft.trim()} className="rounded-md bg-accent px-3 py-1 font-medium text-white disabled:opacity-40">Comment</button>
+            </div>
           </form>
-          {error ? <p role="alert" className="py-4 text-danger">{error}</p>
-            : !updates ? <div className="shimmer mt-4 h-24 rounded-lg" />
-            : updates.length === 0 ? <p className="py-4 text-dim">No activity yet.</p>
-            : updates.map(u => (
+          {error && <p role="alert" className="py-4 text-danger">{error}</p>}
+          {!updates && !error ? <div className="shimmer mt-4 h-24 rounded-lg" />
+            : updates?.length === 0 ? <p className="py-4 text-dim">No activity yet.</p>
+            : updates?.map(u => (
               <div key={u.id} className="mt-3 border-t border-line pt-3">
                 <b>{u.creator?.name || 'Unknown'}</b>
                 <time className="ml-2 text-xs text-dim">{new Date(u.created_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}</time>
-                <Clamp className="mt-1 whitespace-pre-wrap break-words text-xs text-ink/85">{u.text_body}</Clamp>
-                {u.assets?.length > 0 && <div className="mt-2"><Files assets={u.assets} /></div>}
+                {mine(u) && editing !== u.id && (
+                  <span className="ml-2 inline-flex gap-1 align-middle">
+                    <button onClick={() => setEditing(u.id)} className="text-xs text-dim hover:text-ink">Edit</button>
+                    <Confirm label="Delete" ask="Delete?" title="Delete this comment" onYes={() => deleteComment(u)} />
+                  </span>
+                )}
+                {editing === u.id
+                  ? <form onSubmit={e => { e.preventDefault(); saveEdit(u, new FormData(e.target).get('body')) }} className="mt-1 grid gap-1">
+                      <textarea name="body" defaultValue={u.text_body} aria-label="Edit comment" className={FIELD} />
+                      <span className="flex justify-end gap-2 text-xs">
+                        <button type="button" onClick={() => setEditing(null)} className="text-dim hover:text-ink">Cancel</button>
+                        <button className="rounded-md bg-accent px-2 py-1 font-medium text-white">Save</button>
+                      </span>
+                    </form>
+                  : <Clamp className="mt-1 whitespace-pre-wrap break-words text-xs text-ink/85">{u.text_body}</Clamp>}
+                {u.assets?.length > 0 && <div className="mt-2"><Files assets={u.assets} onRefresh={refreshFiles} /></div>}
               </div>
             ))}
+          {more && <button type="button" onClick={() => { page.current += 1; api('item', { id: item.id, page: page.current }).then(d => take(d, false)).catch(e => setError(e.message)) }} className="mt-3 text-xs text-accent2 hover:underline">Load older comments</button>}
+          {history.length > 0 && (
+            <div className="mt-6">
+              <h3 className="font-semibold">Changes</h3>
+              {history.map(l => (
+                <p key={l.id} className="mt-2 text-xs text-dim">{historyText(l, names)}
+                  {l.created_at && <time className="ml-2">{new Date(l.created_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}</time>}
+                </p>
+              ))}
+            </div>
+          )}
         </article>
         <aside className="w-[400px] flex-none overflow-auto border-l border-line bg-panel px-4 pb-4 pt-7 max-md:w-auto max-md:border-l-0 max-md:border-t">
           <div className="flex items-center justify-end gap-1">

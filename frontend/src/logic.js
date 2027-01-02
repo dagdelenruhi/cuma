@@ -30,10 +30,19 @@ export function groupBy(list, fn) {
   return map
 }
 
-// Old sprint boards carry their dates in the name. shortcut: day/month only, so the current year is assumed.
-export function sprintDates(name, year) {
+// Old sprint boards carry day/month in the name, with no year. `now` picks which year a December–January name belongs to.
+export function sprintDates(name, year, now = new Date(year, 0, 1)) {
   const m = name.match(/\((\d+)\/(\d+)\s*-\s*(\d+)\/(\d+)\)/)
-  return m && { start: new Date(year, m[2] - 1, m[1]), end: new Date(year, m[4] - 1, m[3], 23, 59, 59) }
+  if (!m) return null
+  const startAt = y => new Date(y, m[2] - 1, m[1])
+  const endAt = y => new Date(y, m[4] - 1, m[3], 23, 59, 59)
+  let start = startAt(year), end = endAt(year)
+  if (end < start) end = endAt(year + 1)  // the end month is in the next year
+  if (start > now) {  // read in January, the window that covers today started last year
+    const prevEnd = endAt(+m[4] < +m[2] ? year : year - 1)
+    if (now <= prevEnd) { start = startAt(year - 1); end = prevEnd }
+  }
+  return { start, end }
 }
 export const sprintState = (d, now) => (now < d.start ? 'Not started' : now > d.end ? 'Done' : 'In progress')
 
@@ -49,26 +58,41 @@ export function stats(items, today) {
   }
 }
 
+// Status labels are an object keyed by index; dropdown labels are a list of { id, name }.
+function choiceNames(column) {
+  let labels
+  try { labels = JSON.parse(column.settings_str || '{}').labels } catch { return [] }
+  const list = Array.isArray(labels) ? labels : Object.values(labels || {})
+  return list.map(l => (l && typeof l === 'object' ? l.name : l)).filter(v => typeof v === 'string' && v)
+}
+const personKind = k => (key(k) === 'team' ? 'team' : 'person')
+
 // Columns are looked up by title because monday column ids differ from board to board.
 export function normalize(board, items) {
   const title = Object.fromEntries(board.columns.map(c => [c.id, norm(c.title)]))
   const kept = items.filter(it => !/^archived/i.test(it.group?.title || ''))
+  let subBoard = ''
+  try { subBoard = String(JSON.parse(board.columns.find(c => c.type === 'subtasks')?.settings_str || '{}').boardIds?.[0] || '') } catch {}
   return {
     id: board.id,
     name: board.name,
     titles: Object.fromEntries(board.columns.map(c => [norm(c.title), c.title])),
     ids: Object.fromEntries(board.columns.map(c => [norm(c.title), c.id])),
-    labels: Object.fromEntries(board.columns.filter(c => c.type === 'status')
-      .map(c => [norm(c.title), Object.values(JSON.parse(c.settings_str || '{}').labels || {})])),
+    types: Object.fromEntries(board.columns.map(c => [norm(c.title), c.type])),
+    labels: Object.fromEntries(board.columns.filter(c => c.type === 'status' || c.type === 'dropdown')
+      .map(c => [norm(c.title), choiceNames(c)])),
+    subBoard,  // where this board's subtasks live, so their edits can refresh the card
     group: [...groupBy(kept, it => it.group?.id)].sort((a, b) => b[1].length - a[1].length)[0]?.[0],  // new tasks go where most tasks are
     items: kept.map(it => {
-      const f = {}, links = {}  // links: ids of the cards a connect-boards column points to
+      const f = {}, links = {}, who = {}  // links: card ids a connect-boards column points to; who: people-column ids, so same names stay apart
       for (const cv of it.column_values) {
-        f[title[cv.id] || cv.id] = cv.display_value || cv.text || ''
-        if (cv.linked_item_ids?.length) links[title[cv.id] || cv.id] = cv.linked_item_ids
+        const k = title[cv.id] || cv.id
+        f[k] = cv.display_value || cv.text || ''
+        if (cv.linked_item_ids?.length) links[k] = cv.linked_item_ids
+        if (cv.persons_and_teams?.length) who[k] = cv.persons_and_teams.map(p => ({ id: String(p.id), kind: personKind(p.kind) }))
       }
       f.assignee ||= f['clickup assignee'] || ''  // people not matched to a monday user during the migration
-      return { id: it.id, name: it.name, url: it.url, f, links, subitems: it.subitems || [] }
+      return { id: it.id, name: it.name, url: it.url, f, links, who, subitems: it.subitems || [] }
     }),
   }
 }
@@ -117,15 +141,16 @@ export function opsParts(subitems) {
 }
 
 // The filters above the views. people: cards assigned to any of these names; me: Me mode as in ClickUp, only the cards assigned
-// to this name or carrying a subtask owned by it; q: text in the card's name or assignees.
+// to this name or carrying a subtask owned by it; q: text in the name, people, tags, status, description or a subtask name.
 export const isMine = (it, me) => split(it.f.assignee).includes(me) || it.subitems.some(s => split(subField(s, 'owner')).includes(me))
+const haystack = it => [it.name, it.f.assignee, it.f.tags, it.f.status, it.f.priority, it.f.description, ...it.subitems.map(s => s.name)]
 export function filterItems(items, { team, people = [], me, q } = {}) {
   const needle = key(q)
   return items.filter(it =>
     (!team || split(it.f['development team']).includes(team)) &&
     (!people.length || split(it.f.assignee).some(n => people.includes(n))) &&
     (!me || isMine(it, me)) &&
-    (!needle || key(it.name).includes(needle) || key(it.f.assignee).includes(needle)))
+    (!needle || haystack(it).some(v => key(v).includes(needle))))
 }
 // The assignees offered as filter avatars with their card counts: `first` (the signed-in user) leads, the rest go by name.
 export function assignees(items, first) {
@@ -217,17 +242,30 @@ export function offRows(view, columns, saved) {
 
 const OPERATOR = { any_of: 'is', not_any_of: 'is not', is_empty: 'is empty', is_not_empty: 'is not empty', contains_text: 'contains', not_contains_text: 'does not contain' }
 // A condition row in words, e.g. "Status is not Completed". sprint: the view's sprint item, named instead of its id.
-// shortcut: people are counted, not named; look them up with the users query if the count is not enough.
-export function groupText(g, columns, sprint) {
+// names: user id → name, so a person filter says "Ann" once the directory has loaded. Without it, the row counts people.
+export function groupText(g, columns, sprint, names = {}) {
   return g.rules.map(r => {
     const col = columns.find(c => c.id === r.column_id), values = [].concat(r.compare_value ?? [])
     const named = values.map(v => (sprint && String(v) === sprint.id ? sprint.name : valueName(col, v)))
-    const people = values.filter(v => /^person-/.test(v)).length
-    const text = people === values.length && people ? `${people} ${people === 1 ? 'person' : 'people'}`
+    const people = values.filter(v => /^person-/.test(String(v)))
+    const person = v => names[String(v).replace(/^person-/, '')]
+    const text = people.length === values.length && people.length
+      ? (people.every(person) ? people.map(person).join(' or ') : `${people.length} ${people.length === 1 ? 'person' : 'people'}`)
       : named.every(Boolean) ? named.join(' or ') : values.join(', ')
     const op = OPERATOR[key(r.operator)] || key(r.operator).replace(/_/g, ' ')
     return `${col?.title || r.column_id} ${op}${values.length ? ' ' + text : ''}`
   }).join(key(g.operator) === 'or' ? ' or ' : ' and ')
+}
+
+// One line of a card's column history. `data` is the JSON monday stores on the log; names resolves user_id.
+export function historyText(log, names = {}) {
+  let data = {}
+  try { data = JSON.parse(log.data || '{}') } catch {}
+  const who = names[String(log.user_id)] || 'Someone'
+  const col = data.column_title || data.column_name
+  const raw = data.value?.label?.text || data.value?.text || (typeof data.value === 'string' ? data.value : '')
+  const event = { create_pulse: 'created the card', archive_pulse: 'archived the card', delete_pulse: 'deleted the card' }[log.event]
+  return col ? `${who} changed ${col}${raw ? ` to ${raw}` : ''}` : `${who} ${event || String(log.event || 'updated').replace(/_/g, ' ')}`
 }
 
 // A Cuma link that opens one card wherever it lives: #/card/<item id>.

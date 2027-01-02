@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
-import { api } from './api.js'
-import { linkTarget } from './logic.js'
+import { api, cachedBoards } from './api.js'
+import { key, linkTarget } from './logic.js'
 import { Pill } from './ui.jsx'
 
-// Searches every board of the workspace by card name (subitem boards are left out to keep it quick), or jumps straight to a pasted monday link.
+// Searches every board of the workspace by card name, plus descriptions and subtask names of boards already open in this tab,
+// or jumps straight to a pasted monday link. Subitem boards are left out of the name query to keep it quick.
 // onGo(boardId, itemId) returns false when the board is not part of this workspace.
 export function GlobalSearch({ boards, onGo }) {
   const [q, setQ] = useState('')
@@ -28,19 +29,27 @@ export function GlobalSearch({ boards, onGo }) {
           return
         }
         const names = Object.fromEntries(boards.map(b => [b.id, b.name]))
-        const found = (await api('search', { q: text, ids: Object.keys(names) })).boards.flatMap(b => b.items_page.items
+        const ids = Object.keys(names)
+        const chunks = []
+        for (let i = 0; i < ids.length; i += 50) chunks.push(ids.slice(i, i + 50))  // monday returns at most the limit of boards per call
+        const remote = (await Promise.all(chunks.map(ids => api('search', { q: text, ids })))).flatMap(d => d.boards).flatMap(b => b.items_page.items
           .filter(it => !/^archived/i.test(it.group?.title || ''))
           .map(it => ({ id: it.id, name: it.name, board: b.id, boardName: names[b.id], status: it.column_values[0]?.text })))
+        const needle = key(text)
+        const local = cachedBoards().flatMap(b => b.items.filter(it =>
+          [it.name, it.f.description, it.f.tags, it.f.status, ...it.subitems.map(s => s.name)].some(v => key(v).includes(needle)))
+          .map(it => ({ id: it.id, name: it.name, board: b.id, boardName: names[b.id] || b.name, status: it.f.status })))
+        const found = [...new Map([...local, ...remote].map(h => [h.id, h])).values()]
         if (live) setHits(found)
       } catch (e) { if (live) setMsg(e.message) }
     }, 350)
     return () => { live = false; clearTimeout(timer) }
-  }, [text])
+  }, [text, boards])
 
   return (
     <div className="relative mb-4 max-w-2xl">
       <input type="search" value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => e.key === 'Escape' && setQ('')}
-        placeholder="Search all cards, or paste a monday link" aria-label="Search all cards"
+        placeholder="Search cards, descriptions and subtasks, or paste a monday link" aria-label="Search all cards"
         className="w-full rounded-lg border border-line bg-panel px-3 py-2 outline-none focus:border-accent" />
       {text.length >= 2 && (
         <div className="absolute inset-x-0 z-10 mt-1 max-h-[60vh] overflow-auto rounded-lg border border-line bg-raise p-1 shadow-2xl">
